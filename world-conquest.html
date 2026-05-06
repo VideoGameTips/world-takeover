@@ -1,0 +1,1169 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>World Conquest</title>
+<style>
+body{margin:0;background:#0a1428;color:#cfe;font:13px monospace;overflow:hidden;user-select:none}
+canvas{display:block}
+#ui{position:fixed;top:8px;left:8px;background:rgba(0,0,0,.75);padding:10px 14px;border-radius:6px;border:1px solid #345;line-height:1.5}
+#picker{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#0a1428;z-index:10;padding:20px}
+.btn{display:inline-block;margin:4px;padding:10px 14px;background:#234;border:1px solid #58a;border-radius:6px;cursor:pointer;color:#cfe;text-align:center;min-width:120px}
+.btn:hover{background:#346}
+#grid{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;max-width:780px;margin-top:14px}
+h1{font-size:28px;margin:6px;letter-spacing:2px}
+p{margin:4px 0;color:#9bd}
+#again{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);background:#234;padding:20px 30px;border:2px solid #58a;border-radius:8px;display:none;text-align:center;z-index:5}
+#hotbar{position:fixed;bottom:0;left:0;right:0;display:none;justify-content:center;gap:5px;padding:8px 10px;background:rgba(0,0,0,.85);border-top:1px solid #345;z-index:4;overflow-x:auto;flex-wrap:nowrap}
+.hb{display:flex;flex-direction:column;align-items:center;padding:5px 8px;min-width:84px;flex:0 0 auto;background:#234;border:1px solid #58a;border-radius:6px;cursor:pointer;color:#cfe;font-size:10px;transition:background .1s}
+.hb:hover{background:#346}
+.hb.sel{background:#473;border-color:#9f4;box-shadow:0 0 8px rgba(150,255,80,.5)}
+.hb.cant{opacity:.45;cursor:not-allowed}
+.hb .nm{font-weight:bold;font-size:12px}
+.hb .ct{color:#ffe14a}
+.hb .dc{font-size:9px;color:#9bd;margin-top:2px}
+.hb.act{background:#352;border-color:#7c4}
+.hb.act:hover{background:#473}
+</style>
+</head>
+<body>
+<div id="picker">
+  <h1>WORLD CONQUEST</h1>
+  <p>Pick your G20 country. Capture every other capital to win.</p>
+  <p style="color:#fc6">Click the map to order your divisions. If your capital falls, you lose.</p>
+  <div id="grid"></div>
+</div>
+<canvas id="cv"></canvas>
+<div id="ui" style="display:none"></div>
+<div id="again"><div id="againText" style="font-size:18px;margin-bottom:12px"></div><div class="btn" onclick="location.reload()">Play Again</div></div>
+<div id="hotbar"></div>
+
+<script>
+// G20 countries — real-world lon/lat (borrowed from TABS' WORLD_CITIES).
+// Canvas coords (capX/capY) are computed by projectAll() once we know the
+// canvas size, so spacing scales naturally with the window.
+const COUNTRIES = [
+  {id:'usa',         name:'USA',          lon:-77, lat:39, capital:'Washington D.C.'},
+  {id:'canada',      name:'Canada',       lon:-76, lat:45, capital:'Ottawa'},
+  {id:'mexico',      name:'Mexico',       lon:-99, lat:19, capital:'Mexico City'},
+  {id:'brazil',      name:'Brazil',       lon:-48, lat:-16, capital:'Brasília'},
+  {id:'argentina',   name:'Argentina',    lon:-58, lat:-35, capital:'Buenos Aires'},
+  {id:'uk',          name:'UK',           lon:-1,  lat:51, capital:'London'},
+  {id:'france',      name:'France',       lon:2,   lat:49, capital:'Paris'},
+  {id:'germany',     name:'Germany',      lon:13,  lat:53, capital:'Berlin'},
+  {id:'italy',       name:'Italy',        lon:12,  lat:42, capital:'Rome'},
+  {id:'turkey',      name:'Türkiye',      lon:33,  lat:40, capital:'Ankara'},
+  {id:'saudiarabia', name:'Saudi Arabia', lon:47,  lat:25, capital:'Riyadh'},
+  {id:'southafrica', name:'South Africa', lon:28,  lat:-26, capital:'Pretoria'},
+  {id:'russia',      name:'Russia',       lon:38,  lat:56, capital:'Moscow'},
+  {id:'india',       name:'India',        lon:77,  lat:29, capital:'New Delhi'},
+  {id:'china',       name:'China',        lon:116, lat:40, capital:'Beijing'},
+  {id:'southkorea',  name:'South Korea',  lon:127, lat:38, capital:'Seoul'},
+  {id:'japan',       name:'Japan',        lon:140, lat:36, capital:'Tokyo'},
+  {id:'indonesia',   name:'Indonesia',    lon:107, lat:-6, capital:'Jakarta'},
+  {id:'australia',   name:'Australia',    lon:149, lat:-35, capital:'Canberra'},
+];
+
+// Equirectangular projection bounds — tightened close to the actual data
+// extremes (lon -99..149, lat -35..56) so countries spread across nearly
+// the entire canvas with only a small margin.
+const PROJ = {lonMin:-104, lonMax:154, latMin:-40, latMax:60, padding:30};
+
+function projectAll(){
+  const W = cv.width, H = cv.height;
+  const usableW = W - PROJ.padding*2;
+  const usableH = H - PROJ.padding*2;
+  for(const c of COUNTRIES){
+    c.capX = PROJ.padding + ((c.lon - PROJ.lonMin)/(PROJ.lonMax - PROJ.lonMin)) * usableW;
+    c.capY = PROJ.padding + ((PROJ.latMax - c.lat)/(PROJ.latMax - PROJ.latMin)) * usableH;
+  }
+}
+
+const TERR_R = 60;           // territory radius around capital
+const CAP_TAKE_R = 30;       // how close enemy must be to start capture
+const CAP_DEFEND_R = 70;     // friendly defense radius
+const MAX_DIVS_PER_COUNTRY = 14;
+
+// Three division types — mirrors TABS' mg-div / tank-div / ak-plane.
+// Each type has its own stats. The ball-radius (size) is per-type as well.
+const UNIT_TYPES = {
+  mg:    {hp:220, range:80,  dmg:9,  rate:12, spd:0.11875, size:5.5, color:'#f55', label:'MG'},
+  tank:  {hp:520, range:90,  dmg:28, rate:55, spd:0.075,   size:8,   color:'#7c4', label:'Tank'},
+  plane: {hp:160, range:110, dmg:14, rate:10, spd:0.42,    size:6.5, color:'#aaa', label:'Plane', air:true},
+};
+
+// Per-country military profile.  power = global multiplier on output rate.
+// Per-branch values weight how often each unit type is produced.
+// Higher = faster spawn for that branch.  Russia boosted per request.
+const MILITARY = {
+  usa:        {power:1.5, infantry:1.0, vehicle:1.3, plane:1.5},
+  russia:     {power:1.8, infantry:1.3, vehicle:1.7, plane:1.2},
+  china:      {power:1.5, infantry:1.6, vehicle:1.2, plane:1.0},
+  india:      {power:1.1, infantry:1.5, vehicle:0.8, plane:0.6},
+  uk:         {power:1.0, infantry:0.8, vehicle:1.0, plane:1.2},
+  france:     {power:1.0, infantry:0.8, vehicle:1.0, plane:1.0},
+  germany:    {power:1.0, infantry:0.8, vehicle:1.3, plane:1.0},
+  japan:      {power:1.0, infantry:0.8, vehicle:0.9, plane:1.2},
+  southkorea: {power:0.9, infantry:1.0, vehicle:1.0, plane:0.9},
+  italy:      {power:0.7, infantry:0.8, vehicle:0.7, plane:0.6},
+  turkey:     {power:0.8, infantry:1.0, vehicle:0.8, plane:0.6},
+  saudiarabia:{power:0.7, infantry:0.6, vehicle:0.8, plane:0.8},
+  brazil:     {power:0.7, infantry:1.0, vehicle:0.6, plane:0.5},
+  mexico:     {power:0.5, infantry:0.8, vehicle:0.4, plane:0.3},
+  argentina:  {power:0.5, infantry:0.8, vehicle:0.5, plane:0.3},
+  southafrica:{power:0.5, infantry:0.6, vehicle:0.4, plane:0.3},
+  australia:  {power:0.7, infantry:0.6, vehicle:0.6, plane:0.8},
+  canada:     {power:0.7, infantry:0.6, vehicle:0.6, plane:0.6},
+  indonesia:  {power:0.6, infantry:1.0, vehicle:0.4, plane:0.3},
+};
+function militaryOf(id){return MILITARY[id] || {power:1, infantry:1, vehicle:1, plane:1}}
+
+// Static defenses, placed near each country's capital.
+//  • missile — long-range, slow-firing turret. Single high-damage shot.
+//  • bunker  — passive cover. Friendly units within coverR take coverMul× dmg.
+const STRUCTURES = {
+  missile: {hp:400, range:260, dmg:70, rate:240, size:14, label:'Missile Bunker'},
+  bunker:  {hp:600, range:0,   dmg:0,  rate:0,   size:14, coverR:38, coverMul:0.5, label:'Bunker'},
+  // Economic buildings — passive gold income while owned & alive.
+  // Money producers
+  bank:    {hp:280, range:0, dmg:0, rate:0, size:13, income:5,   label:'Bank'},
+  iron:    {hp:260, range:0, dmg:0, rate:0, size:13, income:2.5, label:'Iron Mine'},
+  // Fuel producers — fuel powers tanks & planes
+  oil:     {hp:260, range:0, dmg:0, rate:0, size:13, fuel:4,     label:'Oil Rig'},
+  coal:    {hp:260, range:0, dmg:0, rate:0, size:13, fuel:2,     label:'Coal Mine'},
+  // Vehicle factory — produces ground units (MG crews + tanks).
+  vfactory:{hp:380, range:0, dmg:0, rate:0, size:14,
+            mgRate:540, tankRate:1200, label:'Vehicle Factory'},
+  // Aircraft factory — produces planes only, slightly faster than the old combined factory.
+  afactory:{hp:340, range:0, dmg:0, rate:0, size:14,
+            planeRate:1400, label:'Aircraft Factory'},
+  // Camp — pumps out infantry MG divisions much faster than a factory.
+  camp:    {hp:260, range:0, dmg:0, rate:0, size:13, mgRate:240, label:'Camp'},
+};
+
+// Base spawn intervals (ticks).  Divided by (power × branch weight).
+const SPAWN_BASE = {mg:280, tank:600, plane:800};
+function spawnInterval(countryId, type){
+  const m = militaryOf(countryId);
+  const w = type==='mg' ? m.infantry : type==='tank' ? m.vehicle : m.plane;
+  let v = SPAWN_BASE[type] / Math.max(0.05, w * m.power);
+  if(countryId===playerCountry) v *= 0.7; // home turf bonus
+  return Math.max(80, v);
+}
+
+// ── Flag drawing helpers ──────────────────────────────────────────────────
+function _hStripes(ctx,r,c){const h=2*r/c.length;for(let i=0;i<c.length;i++){ctx.fillStyle=c[i];ctx.fillRect(-r,-r+i*h,r*2,h+1)}}
+function _vStripes(ctx,r,c){const w=2*r/c.length;for(let i=0;i<c.length;i++){ctx.fillStyle=c[i];ctx.fillRect(-r+i*w,-r,w+1,r*2)}}
+function _star(ctx,cx,cy,sz,col){ctx.fillStyle=col;ctx.beginPath();for(let i=0;i<5;i++){const a=-Math.PI/2+i*Math.PI*2/5;const a2=a+Math.PI/5;ctx.lineTo(cx+Math.cos(a)*sz,cy+Math.sin(a)*sz);ctx.lineTo(cx+Math.cos(a2)*sz*.4,cy+Math.sin(a2)*sz*.4)}ctx.closePath();ctx.fill()}
+
+function drawFlag(ctx,r,id){
+  ctx.save();
+  ctx.beginPath();ctx.arc(0,0,r,0,Math.PI*2);ctx.clip();
+  switch(id){
+    case 'argentina':_hStripes(ctx,r,['#74ACDF','#FFFFFF','#74ACDF']);ctx.fillStyle='#F6B40E';ctx.beginPath();ctx.arc(0,0,r*.22,0,Math.PI*2);ctx.fill();break;
+    case 'southafrica':_hStripes(ctx,r,['#E03C31','#FFFFFF','#001489']);ctx.fillStyle='#007749';ctx.beginPath();ctx.moveTo(-r,-r);ctx.lineTo(0,0);ctx.lineTo(-r,r);ctx.closePath();ctx.fill();break;
+    case 'mexico':_vStripes(ctx,r,['#006847','#FFFFFF','#CE1126']);ctx.fillStyle='#5B3A1B';ctx.beginPath();ctx.arc(0,0,r*.20,0,Math.PI*2);ctx.fill();break;
+    case 'saudiarabia':ctx.fillStyle='#006C35';ctx.fillRect(-r,-r,r*2,r*2);ctx.fillStyle='#FFFFFF';ctx.fillRect(-r*.6,-r*.1,r*1.2,r*.18);break;
+    case 'turkey':ctx.fillStyle='#E30A17';ctx.fillRect(-r,-r,r*2,r*2);ctx.fillStyle='#FFFFFF';ctx.beginPath();ctx.arc(-r*.05,0,r*.4,0,Math.PI*2);ctx.fill();ctx.fillStyle='#E30A17';ctx.beginPath();ctx.arc(r*.08,0,r*.32,0,Math.PI*2);ctx.fill();_star(ctx,r*.35,0,r*.18,'#FFFFFF');break;
+    case 'brazil':ctx.fillStyle='#009C3B';ctx.fillRect(-r,-r,r*2,r*2);ctx.fillStyle='#FFDF00';ctx.beginPath();ctx.moveTo(0,-r*.7);ctx.lineTo(r*.85,0);ctx.lineTo(0,r*.7);ctx.lineTo(-r*.85,0);ctx.closePath();ctx.fill();ctx.fillStyle='#002776';ctx.beginPath();ctx.arc(0,0,r*.32,0,Math.PI*2);ctx.fill();break;
+    case 'italy':_vStripes(ctx,r,['#009246','#FFFFFF','#CE2B37']);break;
+    case 'france':_vStripes(ctx,r,['#0055A4','#FFFFFF','#EF4135']);break;
+    case 'germany':_hStripes(ctx,r,['#000000','#DD0000','#FFCE00']);break;
+    case 'canada':_vStripes(ctx,r,['#D52B1E','#FFFFFF','#D52B1E']);ctx.fillStyle='#D52B1E';ctx.beginPath();ctx.moveTo(0,-r*.5);ctx.lineTo(r*.18,-r*.05);ctx.lineTo(r*.4,-r*.1);ctx.lineTo(r*.25,r*.25);ctx.lineTo(r*.1,r*.5);ctx.lineTo(-r*.1,r*.5);ctx.lineTo(-r*.25,r*.25);ctx.lineTo(-r*.4,-r*.1);ctx.lineTo(-r*.18,-r*.05);ctx.closePath();ctx.fill();break;
+    case 'australia':ctx.fillStyle='#012169';ctx.fillRect(-r,-r,r*2,r*2);ctx.fillStyle='#FFFFFF';ctx.fillRect(-r,-r,r,r);ctx.strokeStyle='#C8102E';ctx.lineWidth=r*.12;ctx.beginPath();ctx.moveTo(-r,-r);ctx.lineTo(0,0);ctx.moveTo(-r,0);ctx.lineTo(0,-r);ctx.stroke();_star(ctx,r*.4,r*.3,r*.18,'#FFFFFF');break;
+    case 'southkorea':ctx.fillStyle='#FFFFFF';ctx.fillRect(-r,-r,r*2,r*2);ctx.fillStyle='#CD2E3A';ctx.beginPath();ctx.arc(0,0,r*.4,Math.PI,0);ctx.fill();ctx.fillStyle='#0047A0';ctx.beginPath();ctx.arc(0,0,r*.4,0,Math.PI);ctx.fill();break;
+    case 'india':_hStripes(ctx,r,['#FF9933','#FFFFFF','#138808']);ctx.strokeStyle='#000080';ctx.lineWidth=2;ctx.beginPath();ctx.arc(0,0,r*.18,0,Math.PI*2);ctx.stroke();break;
+    case 'uk':ctx.fillStyle='#012169';ctx.fillRect(-r,-r,r*2,r*2);ctx.strokeStyle='#FFFFFF';ctx.lineWidth=r*.35;ctx.beginPath();ctx.moveTo(-r,-r);ctx.lineTo(r,r);ctx.moveTo(-r,r);ctx.lineTo(r,-r);ctx.stroke();ctx.strokeStyle='#C8102E';ctx.lineWidth=r*.18;ctx.beginPath();ctx.moveTo(-r,-r);ctx.lineTo(r,r);ctx.moveTo(-r,r);ctx.lineTo(r,-r);ctx.stroke();ctx.fillStyle='#FFFFFF';ctx.fillRect(-r,-r*.18,r*2,r*.36);ctx.fillRect(-r*.18,-r,r*.36,r*2);ctx.fillStyle='#C8102E';ctx.fillRect(-r,-r*.10,r*2,r*.20);ctx.fillRect(-r*.10,-r,r*.20,r*2);break;
+    case 'japan':ctx.fillStyle='#FFFFFF';ctx.fillRect(-r,-r,r*2,r*2);ctx.fillStyle='#BC002D';ctx.beginPath();ctx.arc(0,0,r*.5,0,Math.PI*2);ctx.fill();break;
+    case 'russia':_hStripes(ctx,r,['#FFFFFF','#0039A6','#D52B1E']);break;
+    case 'china':ctx.fillStyle='#DE2910';ctx.fillRect(-r,-r,r*2,r*2);_star(ctx,-r*.45,-r*.45,r*.25,'#FFDE00');_star(ctx,-r*.15,-r*.7,r*.12,'#FFDE00');_star(ctx,0,-r*.5,r*.12,'#FFDE00');_star(ctx,0,-r*.25,r*.12,'#FFDE00');_star(ctx,-r*.15,-r*.05,r*.12,'#FFDE00');break;
+    case 'usa':for(let i=0;i<7;i++){ctx.fillStyle=i%2===0?'#B22234':'#FFFFFF';ctx.fillRect(-r,-r+i*(r*2/7),r*2,r*2/7+1)}ctx.fillStyle='#3C3B6E';ctx.fillRect(-r,-r,r,r);_star(ctx,-r*.5,-r*.5,r*.18,'#FFFFFF');break;
+    case 'indonesia':_hStripes(ctx,r,['#FF0000','#FFFFFF']);break;
+    default:ctx.fillStyle='#888';ctx.fillRect(-r,-r,r*2,r*2);
+  }
+  ctx.restore();
+  ctx.strokeStyle='#000';ctx.lineWidth=1.6;
+  ctx.beginPath();ctx.arc(0,0,r,0,Math.PI*2);ctx.stroke();
+}
+
+// Rough territory tint per country, sampled from each flag's primary color
+const FLAG_TINT = {
+  usa:'#3C3B6E', canada:'#D52B1E', mexico:'#006847', brazil:'#009C3B', argentina:'#74ACDF',
+  uk:'#012169', france:'#0055A4', germany:'#DD0000', italy:'#009246', turkey:'#E30A17',
+  saudiarabia:'#006C35', southafrica:'#007749', russia:'#0039A6', india:'#FF9933',
+  china:'#DE2910', southkorea:'#CD2E3A', japan:'#BC002D', indonesia:'#FF0000',
+  australia:'#012169'
+};
+
+// ── State ─────────────────────────────────────────────────────────────────
+let playerCountry = null;
+let divisions = [];
+let structures = [];
+let countryState = {};
+let messages = [];
+let cv, ctx;
+let gameOver = false;
+let playerGold = 300;
+let playerFuel = 50;
+let incomeCounter = 0;
+let fuelFrac = 0;
+let goldFrac = 0;
+let selectedBuild = null;     // hotbar item currently armed for placement
+let mouseX = 0, mouseY = 0;
+let autoFight = false;        // when true, player divisions auto-target hostile capitals
+
+// Hotbar items: things the player can buy and place inside owned territory.
+const BUILD_ITEMS = [
+  {id:'mg',      kind:'unit',      name:'MG Div',         cost:80,  desc:'Infantry'},
+  {id:'tank',    kind:'unit',      name:'Tank Div',       cost:200, fuelCost:30, desc:'Armored · 30 fuel'},
+  {id:'plane',   kind:'unit',      name:'Plane Div',      cost:260, fuelCost:25, desc:'Air · 25 fuel'},
+  {id:'bunker',  kind:'structure', name:'Bunker',         cost:300, desc:'Cover · -50% dmg'},
+  {id:'missile', kind:'structure', name:'Missile Bunker', cost:450, desc:'Long-range turret'},
+  {id:'camp',    kind:'structure', name:'Camp',           cost:280, desc:'Free MG every 4s'},
+  {id:'coal',    kind:'structure', name:'Coal Mine',      cost:200, desc:'+2 fuel / sec'},
+  {id:'iron',    kind:'structure', name:'Iron Mine',      cost:260, desc:'+2.5 $ / sec'},
+  {id:'oil',     kind:'structure', name:'Oil Rig',        cost:380, desc:'+4 fuel / sec'},
+  {id:'bank',    kind:'structure', name:'Bank',           cost:500, desc:'+5 $ / sec'},
+  {id:'vfactory',kind:'structure', name:'Vehicle Fct.',   cost:600, desc:'Auto MG + Tank'},
+  {id:'afactory',kind:'structure', name:'Aircraft Fct.',  cost:650, desc:'Auto Plane'},
+];
+
+function resizeCanvas(){
+  cv.width = window.innerWidth;
+  cv.height = window.innerHeight;
+  projectAll();
+}
+
+function init(){
+  cv = document.getElementById('cv');
+  ctx = cv.getContext('2d');
+  resizeCanvas();
+  window.addEventListener('resize', resizeCanvas);
+  cv.addEventListener('click', onClick);
+  cv.addEventListener('mousemove', e=>{
+    const r = cv.getBoundingClientRect();
+    mouseX = e.clientX - r.left; mouseY = e.clientY - r.top;
+  });
+  window.addEventListener('keydown', e=>{
+    if(e.key==='Escape'){selectedBuild=null; updateHotbar()}
+    else if(e.key==='h' || e.key==='H'){orderStay()}
+    else if(e.key==='a' || e.key==='A'){autoFight = !autoFight; updateHotbar()}
+    else if(e.key>='1' && e.key<='9'){
+      const idx = parseInt(e.key)-1;
+      if(BUILD_ITEMS[idx]){
+        selectedBuild = (selectedBuild===BUILD_ITEMS[idx].id) ? null : BUILD_ITEMS[idx].id;
+        updateHotbar();
+      }
+    }
+    else if(e.key==='0'){
+      const idx = 9;
+      if(BUILD_ITEMS[idx]){
+        selectedBuild = (selectedBuild===BUILD_ITEMS[idx].id) ? null : BUILD_ITEMS[idx].id;
+        updateHotbar();
+      }
+    }
+  });
+
+  const grid = document.getElementById('grid');
+  COUNTRIES.forEach(c=>{
+    const b = document.createElement('div');
+    b.className='btn';
+    b.innerHTML = '<b>'+c.name+'</b><br><small style="color:#9bd">'+c.capital+'</small>';
+    b.onclick = ()=> startGame(c.id);
+    grid.appendChild(b);
+  });
+  requestAnimationFrame(loop);
+}
+
+// Distance (in canvas px) within which an NPC neighbor is hostile from the
+// very start — they share a border / are close enough to feel threatened.
+const BORDER_HOSTILITY_DIST = 180;
+
+function startGame(id){
+  playerCountry = id;
+  document.getElementById('picker').style.display='none';
+  document.getElementById('ui').style.display='block';
+  document.getElementById('hotbar').style.display='flex';
+  buildHotbar();
+  COUNTRIES.forEach(c=>{
+    countryState[c.id] = {
+      alive:true, owner:c.id, atWarWith:new Set(),
+      spawnTimers:{mg:0, tank:0, plane:0},
+    };
+    // Each country starts with a small garrison sized to its strength.
+    const m = militaryOf(c.id);
+    const initInfantry = Math.max(1, Math.round(m.infantry * m.power * 1.5));
+    for(let i=0;i<initInfantry;i++){
+      spawnDiv(c.id, 'mg', c.capX+(Math.random()-.5)*30, c.capY+(Math.random()-.5)*30);
+    }
+    if(m.vehicle * m.power >= 0.8) spawnDiv(c.id,'tank', c.capX+10, c.capY+10);
+    if(c.id===id){ // player gets a starting boost: extra infantry + a tank
+      spawnDiv(c.id, 'mg', c.capX-15, c.capY-10);
+      spawnDiv(c.id, 'mg', c.capX, c.capY+15);
+      spawnDiv(c.id, 'tank', c.capX-12, c.capY+12);
+    }
+    // Static defenses near every capital. Stronger powers get an extra
+    // missile bunker; the player gets one of each plus a second bunker.
+    spawnStructure(c.id, 'bunker',  c.capX + 32, c.capY + 22);
+    spawnStructure(c.id, 'missile', c.capX - 32, c.capY - 22);
+    if(m.power >= 1.2)             spawnStructure(c.id, 'missile', c.capX + 28, c.capY - 30);
+    if(c.id===id)                  spawnStructure(c.id, 'bunker',  c.capX - 28, c.capY + 30);
+  });
+  // Starting hostility: any NPC sitting close to the player's capital is
+  // already at war with the player. Everyone else stays neutral.
+  const pc = COUNTRIES.find(c=>c.id===id);
+  const borderNames = [];
+  COUNTRIES.forEach(c=>{
+    if(c.id===id) return;
+    if(Math.hypot(c.capX-pc.capX, c.capY-pc.capY) < BORDER_HOSTILITY_DIST){
+      declareWar(id, c.id);
+      borderNames.push(c.name);
+    }
+  });
+  flash('You are '+pc.name+'. Conquer the world!', 240);
+  if(borderNames.length){
+    flash('Hostile neighbors: '+borderNames.join(', '), 300);
+  }
+}
+
+function declareWar(aId, bId){
+  if(aId===bId) return;
+  const a = countryState[aId], b = countryState[bId];
+  if(a) a.atWarWith.add(bId);
+  if(b) b.atWarWith.add(aId);
+}
+
+function areAtWar(aId, bId){
+  if(aId===bId) return false;
+  const a = countryState[aId], b = countryState[bId];
+  if(!a || !b) return false;
+  return (a.atWarWith && a.atWarWith.has(bId)) || (b.atWarWith && b.atWarWith.has(aId));
+}
+
+function spawnDiv(owner, type, x, y){
+  const t = UNIT_TYPES[type];
+  divisions.push({owner, type, x, y, hp:t.hp, maxHp:t.hp, tx:x, ty:y, cooldown:0, fireFlash:0, ang:0, target:null});
+}
+
+function spawnStructure(owner, type, x, y){
+  const s = STRUCTURES[type];
+  structures.push({owner, type, x, y, hp:s.hp, maxHp:s.hp, cooldown:0, fireFlash:0, ang:0, target:null});
+}
+
+// Apply damage to a unit, applying friendly bunker cover if any is in range.
+function applyDamage(unit, dmg){
+  if(unit.owner){
+    for(const b of structures){
+      if(b.type!=='bunker' || b.owner!==unit.owner) continue;
+      if(Math.hypot(b.x-unit.x, b.y-unit.y) < STRUCTURES.bunker.coverR){
+        dmg *= STRUCTURES.bunker.coverMul;
+        break;
+      }
+    }
+  }
+  unit.hp -= dmg;
+}
+
+function flash(text, t=180){messages.push({text, t})}
+
+function buildHotbar(){
+  const bar = document.getElementById('hotbar');
+  bar.innerHTML = '';
+  BUILD_ITEMS.forEach((item,i)=>{
+    const b = document.createElement('div');
+    b.className = 'hb';
+    b.dataset.id = item.id;
+    b.innerHTML = '<div class="nm">'+item.name+'</div><div class="ct">$'+item.cost+'</div><div class="dc">'+item.desc+'</div><div class="dc" style="color:#79a">['+(i+1)+']</div>';
+    b.onclick = ()=>{
+      selectedBuild = (selectedBuild===item.id) ? null : item.id;
+      updateHotbar();
+    };
+    bar.appendChild(b);
+  });
+  // Stay button — orders all friendly divisions to hold position.
+  const s = document.createElement('div');
+  s.className = 'hb act';
+  s.innerHTML = '<div class="nm">Stay</div><div class="dc">Hold position</div><div class="dc" style="color:#79a">[H]</div>';
+  s.onclick = orderStay;
+  bar.appendChild(s);
+  // Auto-fight toggle — when on, player divisions auto-target hostile capitals.
+  const a = document.createElement('div');
+  a.className = 'hb act';
+  a.id = 'autoBtn';
+  a.innerHTML = '<div class="nm">Auto</div><div class="dc">Auto-fight</div><div class="dc" style="color:#79a">[A]</div>';
+  a.onclick = ()=>{ autoFight = !autoFight; updateHotbar() };
+  bar.appendChild(a);
+}
+
+function updateHotbar(){
+  for(const item of BUILD_ITEMS){
+    const el = document.querySelector('.hb[data-id="'+item.id+'"]');
+    if(!el) continue;
+    el.classList.toggle('sel', selectedBuild===item.id);
+    el.classList.toggle('cant', playerGold < item.cost);
+  }
+  const ab = document.getElementById('autoBtn');
+  if(ab) ab.classList.toggle('sel', autoFight);
+}
+
+function orderStay(){
+  let n = 0;
+  for(const d of divisions){
+    if(d.owner===playerCountry){d.tx = d.x; d.ty = d.y; n++}
+  }
+  if(n>0) flash(n+' divisions holding position');
+}
+
+// Try placing a build item at world coords (x,y). Costs gold; must be
+// inside player-controlled territory.
+function tryBuild(id, x, y){
+  const item = BUILD_ITEMS.find(i=>i.id===id);
+  if(!item) return;
+  if(playerGold < item.cost){flash('Not enough gold for '+item.name); return}
+  if(item.fuelCost && playerFuel < item.fuelCost){flash('Not enough fuel for '+item.name+' (need '+item.fuelCost+')'); return}
+  let inOwn = false;
+  for(const c of COUNTRIES){
+    const st = countryState[c.id];
+    if(!st || st.owner!==playerCountry) continue;
+    if(Math.hypot(x-c.capX, y-c.capY) < TERR_R*1.2){inOwn=true; break}
+  }
+  if(!inOwn){flash('Must place inside your own territory'); return}
+  playerGold -= item.cost;
+  if(item.fuelCost) playerFuel -= item.fuelCost;
+  if(item.kind==='unit') spawnDiv(playerCountry, item.id, x, y);
+  else spawnStructure(playerCountry, item.id, x, y);
+  updateHotbar();
+}
+
+function onClick(e){
+  if(!playerCountry || gameOver) return;
+  const r = cv.getBoundingClientRect();
+  const x = e.clientX - r.left, y = e.clientY - r.top;
+  if(selectedBuild){
+    tryBuild(selectedBuild, x, y);
+    return;
+  }
+  const mine = divisions.filter(d=>d.owner===playerCountry);
+  mine.forEach((d,i)=>{
+    // formation spread
+    const ring = Math.floor(i/8);
+    const a = (i%8)*Math.PI/4;
+    d.tx = x + Math.cos(a)*ring*16;
+    d.ty = y + Math.sin(a)*ring*16;
+  });
+}
+
+// ── Simulation ────────────────────────────────────────────────────────────
+function step(){
+  // Income — every 60 ticks (~1s).  Base income + per owned territory +
+  // bonus from any economic structures the player owns.
+  incomeCounter++;
+  if(incomeCounter >= 60){
+    incomeCounter = 0;
+    // Gold: base + per owned territory + Bank/Iron buildings.
+    // Base 4 + 1 from your starting capital = 5 $/sec at game start.
+    let goldRate = 4;
+    let fuelRate = 0;
+    for(const c of COUNTRIES){
+      const st = countryState[c.id];
+      if(st && st.owner===playerCountry) goldRate += 1;
+    }
+    for(const s of structures){
+      if(s.owner!==playerCountry) continue;
+      const sd = STRUCTURES[s.type];
+      if(sd.income) goldRate += sd.income;
+      if(sd.fuel)   fuelRate += sd.fuel;
+    }
+    goldFrac += goldRate; fuelFrac += fuelRate;
+    const dGold = Math.floor(goldFrac); goldFrac -= dGold; playerGold += dGold;
+    const dFuel = Math.floor(fuelFrac); fuelFrac -= dFuel; playerFuel += dFuel;
+    updateHotbar();
+  }
+  // Factory & camp auto-production. Each kind of timer is per-unit-type.
+  for(const s of structures){
+    const sd = STRUCTURES[s.type];
+    if(!(sd.mgRate || sd.tankRate || sd.planeRate)) continue;
+    s._mgT = (s._mgT||0)+1;
+    s._tkT = (s._tkT||0)+1;
+    s._plT = (s._plT||0)+1;
+    if(sd.mgRate && s._mgT >= sd.mgRate){
+      s._mgT = 0; s.fireFlash = 12;
+      spawnDiv(s.owner, 'mg', s.x + (Math.random()-.5)*16, s.y + 14);
+    }
+    if(sd.tankRate && s._tkT >= sd.tankRate){
+      s._tkT = 0; s.fireFlash = 16;
+      spawnDiv(s.owner, 'tank', s.x + (Math.random()-.5)*16, s.y + 14);
+    }
+    if(sd.planeRate && s._plT >= sd.planeRate){
+      s._plT = 0; s.fireFlash = 16;
+      spawnDiv(s.owner, 'plane', s.x + (Math.random()-.5)*16, s.y + 14);
+    }
+  }
+
+  // Reinforcements — every territory keeps spawning for whoever currently
+  // owns it.  Each country has 3 independent spawners (mg / tank / plane)
+  // whose intervals are derived from its military profile.  Fallen
+  // territories produce more slowly (1.5×) for their captor.
+  for(const c of COUNTRIES){
+    const st = countryState[c.id];
+    if(!st) continue;
+    const territorySlowdown = st.alive ? 1 : 1.5;
+    for(const type of ['mg','tank','plane']){
+      st.spawnTimers[type]++;
+      const baseInterval = spawnInterval(c.id, type) * territorySlowdown;
+      if(st.spawnTimers[type] >= baseInterval){
+        st.spawnTimers[type] = 0;
+        const garrison = divisions.filter(d=>d.owner===st.owner && Math.hypot(d.x-c.capX,d.y-c.capY) < TERR_R*1.5).length;
+        if(garrison < MAX_DIVS_PER_COUNTRY){
+          spawnDiv(st.owner, type, c.capX+(Math.random()-.5)*30, c.capY+(Math.random()-.5)*30);
+        }
+      }
+    }
+  }
+
+  // Proximity triggers war: any player division crossing into a neutral
+  // NPC's territory (TERR_R of its capital) makes that NPC hostile.
+  for(const d of divisions){
+    if(d.owner!==playerCountry) continue;
+    for(const c of COUNTRIES){
+      if(c.id===playerCountry) continue;
+      const st = countryState[c.id];
+      if(!st || !st.alive) continue;
+      if(areAtWar(playerCountry, c.id)) continue;
+      if(Math.hypot(d.x-c.capX, d.y-c.capY) < TERR_R){
+        declareWar(playerCountry, c.id);
+        flash(c.name + ' has declared war on you!');
+      }
+    }
+  }
+
+  // Auto-fight: when toggled on, the player's divisions automatically
+  // march on the nearest hostile capital. Manual click commands resume
+  // when auto-fight is turned off.
+  if(autoFight){
+    for(const d of divisions){
+      if(d.owner!==playerCountry) continue;
+      let best=null, bd=Infinity;
+      for(const c of COUNTRIES){
+        if(c.id===playerCountry) continue;
+        const st = countryState[c.id];
+        if(!st || !st.alive) continue;
+        if(!areAtWar(playerCountry, c.id)) continue;
+        const dist = Math.hypot(c.capX-d.x, c.capY-d.y);
+        if(dist<bd){bd=dist; best=c}
+      }
+      // No hostile target?  Push toward the closest neutral capital so the
+      // proximity trigger declares war and the war keeps moving forward.
+      if(!best){
+        for(const c of COUNTRIES){
+          if(c.id===playerCountry) continue;
+          const st = countryState[c.id];
+          if(!st || !st.alive) continue;
+          const dist = Math.hypot(c.capX-d.x, c.capY-d.y);
+          if(dist<bd){bd=dist; best=c}
+        }
+      }
+      if(best){d.tx=best.capX; d.ty=best.capY}
+    }
+  }
+
+  // AI: NPC divisions whose country is at war with the player march on the
+  // player's capital. Neutral NPCs stay home and patrol their territory —
+  // they have no quarrel with anyone.
+  for(const d of divisions){
+    if(d.owner===playerCountry) continue;
+    const myState = countryState[d.owner];
+    if(!myState) continue;
+    if(myState.atWarWith.has(playerCountry)){
+      const pc = COUNTRIES.find(c=>c.id===playerCountry);
+      const pSt = countryState[playerCountry];
+      if(pc && pSt && pSt.alive){d.tx=pc.capX; d.ty=pc.capY}
+    } else {
+      // Neutral patrol: stay near own capital
+      const home = COUNTRIES.find(c=>c.id===d.owner);
+      if(home){
+        const distHome = Math.hypot(d.x-home.capX, d.y-home.capY);
+        if(distHome > TERR_R*0.7){
+          d.tx = home.capX; d.ty = home.capY;
+        } else if(Math.random() < 0.005){
+          const a = Math.random()*Math.PI*2;
+          const r = Math.random()*TERR_R*0.55;
+          d.tx = home.capX + Math.cos(a)*r;
+          d.ty = home.capY + Math.sin(a)*r;
+        }
+      }
+    }
+  }
+
+  // Combat & movement — divisions only target enemies whose country is
+  // currently at war with theirs. NPCs do NOT fight other NPCs.
+  // Targets include both enemy divisions AND enemy structures (bunkers).
+  for(const d of divisions){
+    const t = UNIT_TYPES[d.type];
+    let target=null, td=Infinity;
+    for(const e of divisions){
+      if(e.owner===d.owner || e.hp<=0) continue;
+      if(!areAtWar(d.owner, e.owner)) continue;
+      const dist = Math.hypot(e.x-d.x, e.y-d.y);
+      if(dist<td){td=dist; target=e}
+    }
+    for(const e of structures){
+      if(e.owner===d.owner || e.hp<=0) continue;
+      if(!areAtWar(d.owner, e.owner)) continue;
+      const dist = Math.hypot(e.x-d.x, e.y-d.y);
+      if(dist<td){td=dist; target=e}
+    }
+    d.target = target;
+    if(target && td < t.range){
+      d.ang = Math.atan2(target.y-d.y, target.x-d.x);
+      d.cooldown--;
+      if(d.cooldown<=0){
+        d.cooldown = t.rate;
+        d.fireFlash = 6;
+        applyDamage(target, t.dmg);
+      }
+    } else {
+      const dx = d.tx-d.x, dy = d.ty-d.y;
+      const dist = Math.hypot(dx,dy);
+      if(dist>1){
+        d.x += dx/dist*t.spd;
+        d.y += dy/dist*t.spd;
+        d.ang = Math.atan2(dy,dx);
+      }
+    }
+    if(d.fireFlash>0) d.fireFlash--;
+  }
+
+  // Missile bunkers: long-range AA / artillery that fire on hostile units
+  // in range. Stay still. Die if attacked enough.
+  for(const s of structures){
+    const t = STRUCTURES[s.type];
+    if(t.dmg <= 0){ // bunker (passive cover)
+      if(s.fireFlash>0) s.fireFlash--;
+      continue;
+    }
+    let target=null, td=Infinity;
+    for(const e of divisions){
+      if(e.owner===s.owner || e.hp<=0) continue;
+      if(!areAtWar(s.owner, e.owner)) continue;
+      const dist = Math.hypot(e.x-s.x, e.y-s.y);
+      if(dist<td && dist<t.range){td=dist; target=e}
+    }
+    s.target = target;
+    if(target){
+      s.ang = Math.atan2(target.y-s.y, target.x-s.x);
+      s.cooldown--;
+      if(s.cooldown<=0){
+        s.cooldown = t.rate;
+        s.fireFlash = 30;
+        applyDamage(target, t.dmg);
+      }
+    }
+    if(s.fireFlash>0) s.fireFlash--;
+  }
+
+  divisions = divisions.filter(d=>d.hp>0);
+  structures = structures.filter(s=>s.hp>0);
+
+  // Capital capture
+  for(const c of COUNTRIES){
+    const st = countryState[c.id];
+    if(!st.alive) continue;
+    let attackerOwner = null;
+    let defenders = 0;
+    for(const d of divisions){
+      const dist = Math.hypot(d.x-c.capX, d.y-c.capY);
+      if(d.owner===c.id && dist<CAP_DEFEND_R) defenders++;
+      else if(d.owner!==c.id && dist<CAP_TAKE_R) attackerOwner = d.owner;
+    }
+    if(attackerOwner && defenders===0){
+      st.alive = false;
+      st.owner = attackerOwner;
+      // Defeated nation's surviving divisions are scattered/destroyed
+      divisions = divisions.filter(d=>d.owner!==c.id);
+      // Defenses inside the fallen capital's territory go down too
+      structures = structures.filter(s=> !(s.owner===c.id && Math.hypot(s.x-c.capX, s.y-c.capY) < TERR_R*1.2));
+      const conqName = COUNTRIES.find(x=>x.id===attackerOwner).name;
+      flash(c.capital + ' has fallen — ' + c.name + ' is now part of ' + conqName + '!');
+      if(attackerOwner===playerCountry){
+        spawnDiv(playerCountry, 'mg', c.capX, c.capY);
+        spawnDiv(playerCountry, 'mg', c.capX+12, c.capY+8);
+        spawnDiv(playerCountry, 'tank', c.capX-12, c.capY+8);
+      }
+    }
+  }
+
+  // Win/Lose
+  const pSt = countryState[playerCountry];
+  if(pSt && !pSt.alive){
+    endGame(false);
+  } else {
+    const allFallen = COUNTRIES.every(c=> c.id===playerCountry || (countryState[c.id]&&!countryState[c.id].alive) );
+    if(allFallen) endGame(true);
+  }
+}
+
+function endGame(victory){
+  gameOver = true;
+  const el = document.getElementById('again');
+  const t = document.getElementById('againText');
+  if(victory){t.innerHTML = '<span style="color:#4f8">★ VICTORY ★</span><br>The world is yours.'}
+  else {t.innerHTML = '<span style="color:#f55">DEFEATED</span><br>Your capital has fallen.'}
+  el.style.display='block';
+}
+
+// ── Rendering ─────────────────────────────────────────────────────────────
+function draw(){
+  ctx.fillStyle='#0a1428'; ctx.fillRect(0,0,cv.width,cv.height);
+
+  // ocean grid
+  ctx.strokeStyle='#142a4a'; ctx.lineWidth=1;
+  for(let x=0;x<cv.width;x+=40){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,cv.height);ctx.stroke()}
+  for(let y=0;y<cv.height;y+=40){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(cv.width,y);ctx.stroke()}
+
+  // territories
+  for(const c of COUNTRIES){
+    const st = countryState[c.id]; if(!st) continue;
+    const tint = FLAG_TINT[st.owner] || '#888';
+    const hostile = st.alive && c.id!==playerCountry && areAtWar(playerCountry, c.id);
+    ctx.fillStyle = tint+(st.alive?'40':'25');
+    ctx.beginPath(); ctx.arc(c.capX,c.capY,TERR_R,0,Math.PI*2); ctx.fill();
+    if(hostile){
+      ctx.strokeStyle = '#f55'; ctx.lineWidth = 3;
+    } else if(c.id===playerCountry){
+      ctx.strokeStyle = '#4f8'; ctx.lineWidth = 3;
+    } else if(st.alive){
+      ctx.strokeStyle = '#888'; ctx.lineWidth = 1.5;
+      ctx.setLineDash([4,4]);
+    } else {
+      ctx.strokeStyle = tint; ctx.lineWidth = 1.5;
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // capital star
+    ctx.save(); ctx.translate(c.capX,c.capY);
+    ctx.fillStyle = st.alive ? (c.id===playerCountry?'#4f8':'#ffe14a') : '#666';
+    ctx.beginPath();
+    for(let i=0;i<5;i++){const a=-Math.PI/2+i*Math.PI*2/5;const a2=a+Math.PI/5;ctx.lineTo(Math.cos(a)*9,Math.sin(a)*9);ctx.lineTo(Math.cos(a2)*4,Math.sin(a2)*4)}
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle='#000'; ctx.lineWidth=1; ctx.stroke();
+    ctx.restore();
+
+    // labels
+    ctx.fillStyle = st.alive?'#cfe':'#666';
+    ctx.font='11px monospace'; ctx.textAlign='center';
+    ctx.fillText(c.name, c.capX, c.capY+TERR_R+14);
+    ctx.fillStyle = '#79a';
+    ctx.font='9px monospace';
+    ctx.fillText('★ '+c.capital, c.capX, c.capY+TERR_R+26);
+    if(!st.alive){ctx.fillStyle='#f55'; ctx.font='bold 10px monospace'; ctx.fillText('FALLEN', c.capX, c.capY-TERR_R-6)}
+  }
+
+  // structures — drawn before divisions so units appear on top
+  for(const s of structures){
+    const t = STRUCTURES[s.type];
+    const r = t.size;
+    // bunker cover aura (visible only on player's bunkers)
+    if(s.type==='bunker' && s.owner===playerCountry){
+      ctx.strokeStyle='rgba(80,255,140,.18)';
+      ctx.lineWidth=1;
+      ctx.beginPath(); ctx.arc(s.x, s.y, t.coverR, 0, Math.PI*2); ctx.stroke();
+    }
+    // ground shadow
+    ctx.fillStyle='rgba(0,0,0,.45)';
+    ctx.beginPath(); ctx.ellipse(s.x, s.y+r*.55, r*1.15, r*.45, 0, 0, Math.PI*2); ctx.fill();
+
+    if(s.type==='missile'){
+      // concrete pad
+      ctx.fillStyle='#555';
+      ctx.fillRect(s.x-r, s.y-r*.55, r*2, r*1.15);
+      ctx.strokeStyle='#000'; ctx.lineWidth=1.4;
+      ctx.strokeRect(s.x-r, s.y-r*.55, r*2, r*1.15);
+      // 3 missiles standing up
+      for(let i=-1;i<=1;i++){
+        const mx = s.x + i*r*0.55;
+        ctx.fillStyle='#ddd';
+        ctx.fillRect(mx-r*.10, s.y-r*1.15, r*.20, r*.85);
+        ctx.strokeStyle='#000'; ctx.lineWidth=1; ctx.strokeRect(mx-r*.10, s.y-r*1.15, r*.20, r*.85);
+        // red warhead tip
+        ctx.fillStyle='#c33';
+        ctx.beginPath();
+        ctx.moveTo(mx-r*.10, s.y-r*1.15); ctx.lineTo(mx, s.y-r*1.4); ctx.lineTo(mx+r*.10, s.y-r*1.15);
+        ctx.closePath(); ctx.fill();
+        ctx.strokeStyle='#000'; ctx.stroke();
+      }
+      // launch tracer + impact flash
+      if(s.fireFlash>0 && s.target){
+        const a = Math.min(1, s.fireFlash/30);
+        ctx.strokeStyle='rgba(255,160,80,'+a+')'; ctx.lineWidth=2;
+        ctx.beginPath(); ctx.moveTo(s.x, s.y-r); ctx.lineTo(s.target.x, s.target.y); ctx.stroke();
+        ctx.fillStyle='rgba(255,210,90,'+a+')';
+        ctx.beginPath(); ctx.arc(s.target.x, s.target.y, 14*a, 0, Math.PI*2); ctx.fill();
+      }
+    } else if(s.type==='bank'){
+      // marble building with a dollar sign
+      ctx.fillStyle='#cfd8d8'; ctx.fillRect(s.x-r, s.y-r*.7, r*2, r*1.5);
+      ctx.strokeStyle='#000'; ctx.lineWidth=1.4;
+      ctx.strokeRect(s.x-r, s.y-r*.7, r*2, r*1.5);
+      // pediment columns
+      ctx.fillStyle='#a4b0b0';
+      ctx.fillRect(s.x-r*.85, s.y-r*.55, r*.18, r*1.2);
+      ctx.fillRect(s.x-r*.18, s.y-r*.55, r*.18, r*1.2);
+      ctx.fillRect(s.x+r*.50, s.y-r*.55, r*.18, r*1.2);
+      ctx.fillRect(s.x-r, s.y-r*.85, r*2, r*.18); // entablature
+      // $
+      ctx.fillStyle='#2a8848'; ctx.font='bold '+(r*1.0)+'px monospace'; ctx.textAlign='center'; ctx.textBaseline='middle';
+      ctx.fillText('$', s.x, s.y+r*.05);
+      ctx.textBaseline='alphabetic';
+    } else if(s.type==='oil'){
+      // oil derrick — pyramid frame
+      ctx.strokeStyle='#000'; ctx.lineWidth=1.4;
+      ctx.beginPath();
+      ctx.moveTo(s.x-r*.7, s.y+r*.6);
+      ctx.lineTo(s.x, s.y-r*1.0);
+      ctx.lineTo(s.x+r*.7, s.y+r*.6);
+      ctx.stroke();
+      // cross beams
+      ctx.beginPath();
+      ctx.moveTo(s.x-r*.5, s.y-r*.3); ctx.lineTo(s.x+r*.5, s.y-r*.3);
+      ctx.moveTo(s.x-r*.3, s.y-r*.7); ctx.lineTo(s.x+r*.3, s.y-r*.7);
+      ctx.moveTo(s.x-r*.6, s.y+r*.1); ctx.lineTo(s.x+r*.6, s.y+r*.1);
+      ctx.stroke();
+      // pump base
+      ctx.fillStyle='#444'; ctx.fillRect(s.x-r, s.y+r*.55, r*2, r*.3);
+      ctx.strokeStyle='#000'; ctx.strokeRect(s.x-r, s.y+r*.55, r*2, r*.3);
+      // oil drop
+      ctx.fillStyle='#000';
+      ctx.beginPath();
+      ctx.arc(s.x, s.y+r*.4, r*.18, 0, Math.PI*2);
+      ctx.fill();
+    } else if(s.type==='iron'){
+      // iron mine — dark mountain entrance with rails
+      ctx.fillStyle='#5a5560';
+      ctx.beginPath();
+      ctx.moveTo(s.x-r, s.y+r*.7);
+      ctx.lineTo(s.x-r*.4, s.y-r*.7);
+      ctx.lineTo(s.x+r*.2, s.y-r*.5);
+      ctx.lineTo(s.x+r, s.y+r*.7);
+      ctx.closePath(); ctx.fill();
+      ctx.strokeStyle='#000'; ctx.lineWidth=1.4; ctx.stroke();
+      // mine entrance (dark arch)
+      ctx.fillStyle='#000';
+      ctx.beginPath();
+      ctx.moveTo(s.x-r*.35, s.y+r*.7);
+      ctx.lineTo(s.x-r*.35, s.y);
+      ctx.arc(s.x, s.y, r*.35, Math.PI, 0);
+      ctx.lineTo(s.x+r*.35, s.y+r*.7);
+      ctx.closePath(); ctx.fill();
+      // iron ore lump (shiny metallic)
+      ctx.fillStyle='#aab';
+      ctx.beginPath(); ctx.arc(s.x+r*.55, s.y+r*.4, r*.18, 0, Math.PI*2); ctx.fill();
+      ctx.strokeStyle='#000'; ctx.lineWidth=1; ctx.stroke();
+    } else if(s.type==='coal'){
+      // coal mine — like iron but dark/black with coal piles
+      ctx.fillStyle='#3a363a';
+      ctx.beginPath();
+      ctx.moveTo(s.x-r, s.y+r*.7);
+      ctx.lineTo(s.x-r*.4, s.y-r*.7);
+      ctx.lineTo(s.x+r*.2, s.y-r*.5);
+      ctx.lineTo(s.x+r, s.y+r*.7);
+      ctx.closePath(); ctx.fill();
+      ctx.strokeStyle='#000'; ctx.lineWidth=1.4; ctx.stroke();
+      // entrance
+      ctx.fillStyle='#000';
+      ctx.beginPath();
+      ctx.moveTo(s.x-r*.35, s.y+r*.7);
+      ctx.lineTo(s.x-r*.35, s.y);
+      ctx.arc(s.x, s.y, r*.35, Math.PI, 0);
+      ctx.lineTo(s.x+r*.35, s.y+r*.7);
+      ctx.closePath(); ctx.fill();
+      // coal lumps in front
+      ctx.fillStyle='#1a1a1a';
+      ctx.beginPath(); ctx.arc(s.x+r*.55, s.y+r*.5, r*.16, 0, Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc(s.x+r*.75, s.y+r*.65, r*.12, 0, Math.PI*2); ctx.fill();
+    } else if(s.type==='vfactory'){
+      // vehicle factory — main hall with sawtooth roof + smokestack + tank silhouette
+      ctx.fillStyle='#7a4030';
+      ctx.fillRect(s.x-r, s.y-r*.4, r*2, r*1.1);
+      ctx.strokeStyle='#000'; ctx.lineWidth=1.4;
+      ctx.strokeRect(s.x-r, s.y-r*.4, r*2, r*1.1);
+      // sawtooth roof
+      ctx.fillStyle='#5a3020';
+      ctx.beginPath();
+      let rx = s.x-r;
+      for(let i=0;i<4;i++){
+        ctx.moveTo(rx, s.y-r*.4);
+        ctx.lineTo(rx + r*.5, s.y-r*.85);
+        ctx.lineTo(rx + r*.5, s.y-r*.4);
+        rx += r*.5;
+      }
+      ctx.fill();
+      ctx.strokeStyle='#000'; ctx.lineWidth=1; ctx.stroke();
+      // smokestack
+      ctx.fillStyle='#444'; ctx.fillRect(s.x+r*.55, s.y-r*1.2, r*.28, r*.9);
+      ctx.strokeStyle='#000'; ctx.lineWidth=1; ctx.strokeRect(s.x+r*.55, s.y-r*1.2, r*.28, r*.9);
+      // smoke puffs
+      ctx.fillStyle='rgba(180,180,180,.7)';
+      ctx.beginPath(); ctx.arc(s.x+r*.7, s.y-r*1.4, r*.22, 0, Math.PI*2); ctx.fill();
+      ctx.fillStyle='rgba(150,150,150,.5)';
+      ctx.beginPath(); ctx.arc(s.x+r*.95, s.y-r*1.6, r*.30, 0, Math.PI*2); ctx.fill();
+      // tank silhouette badge near door
+      ctx.fillStyle='#3a4a2a';
+      ctx.fillRect(s.x-r*.55, s.y+r*.2, r*.55, r*.22);
+      ctx.fillRect(s.x-r*.45, s.y+r*.08, r*.35, r*.14);
+      ctx.fillRect(s.x-r*.05, s.y+r*.12, r*.35, r*.05); // gun barrel
+      ctx.strokeStyle='#000'; ctx.lineWidth=0.8;
+      ctx.strokeRect(s.x-r*.55, s.y+r*.2, r*.55, r*.22);
+      // production flash when a unit pops out
+      if(s.fireFlash>0){
+        ctx.fillStyle='rgba(255,220,80,'+(s.fireFlash/16)+')';
+        ctx.beginPath(); ctx.arc(s.x, s.y+r*.7, r*.5, 0, Math.PI*2); ctx.fill();
+      }
+    } else if(s.type==='afactory'){
+      // aircraft factory — wide arched hangar with control tower + plane silhouette
+      // hangar arch
+      ctx.fillStyle='#566a78';
+      ctx.beginPath();
+      ctx.moveTo(s.x-r, s.y+r*.7);
+      ctx.lineTo(s.x-r, s.y-r*.1);
+      ctx.arc(s.x-r*.15, s.y-r*.1, r*.85, Math.PI, 0);
+      ctx.lineTo(s.x+r*.7, s.y+r*.7);
+      ctx.closePath(); ctx.fill();
+      ctx.strokeStyle='#000'; ctx.lineWidth=1.4; ctx.stroke();
+      // hangar door panels
+      ctx.strokeStyle='rgba(0,0,0,.4)'; ctx.lineWidth=0.8;
+      for(let i=1;i<5;i++){
+        ctx.beginPath();
+        ctx.moveTo(s.x-r + i*r*.34, s.y);
+        ctx.lineTo(s.x-r + i*r*.34, s.y+r*.7);
+        ctx.stroke();
+      }
+      // dark door slot
+      ctx.fillStyle='#1a2530';
+      ctx.fillRect(s.x-r*.45, s.y+r*.25, r*.9, r*.45);
+      // plane silhouette in doorway
+      ctx.fillStyle='#cfd8e0';
+      ctx.beginPath();
+      ctx.moveTo(s.x-r*.35, s.y+r*.5);
+      ctx.lineTo(s.x+r*.40, s.y+r*.45);
+      ctx.lineTo(s.x+r*.40, s.y+r*.55);
+      ctx.lineTo(s.x-r*.30, s.y+r*.60);
+      ctx.closePath(); ctx.fill();
+      // wing
+      ctx.fillRect(s.x-r*.05, s.y+r*.40, r*.30, r*.06);
+      ctx.fillRect(s.x-r*.05, s.y+r*.56, r*.30, r*.06);
+      // control tower on the right
+      ctx.fillStyle='#9aa8b2';
+      ctx.fillRect(s.x+r*.72, s.y-r*.6, r*.26, r*1.3);
+      ctx.strokeStyle='#000'; ctx.lineWidth=1.2;
+      ctx.strokeRect(s.x+r*.72, s.y-r*.6, r*.26, r*1.3);
+      // tower windows
+      ctx.fillStyle='#9cf';
+      ctx.fillRect(s.x+r*.76, s.y-r*.5, r*.18, r*.18);
+      // beacon
+      ctx.fillStyle = (s.fireFlash>0) ? '#ffeb55' : '#aa3030';
+      ctx.beginPath(); ctx.arc(s.x+r*.85, s.y-r*.75, r*.10, 0, Math.PI*2); ctx.fill();
+      // production flash
+      if(s.fireFlash>0){
+        ctx.fillStyle='rgba(160,220,255,'+(s.fireFlash/16)+')';
+        ctx.beginPath(); ctx.arc(s.x, s.y+r*.5, r*.55, 0, Math.PI*2); ctx.fill();
+      }
+    } else if(s.type==='bunker'){
+      // low concrete dome with slits
+      ctx.fillStyle='#6a6a6a';
+      ctx.beginPath();
+      ctx.moveTo(s.x-r, s.y+r*0.45);
+      ctx.lineTo(s.x-r, s.y);
+      ctx.arc(s.x, s.y, r, Math.PI, 0);
+      ctx.lineTo(s.x+r, s.y+r*0.45);
+      ctx.closePath(); ctx.fill();
+      ctx.strokeStyle='#000'; ctx.lineWidth=1.4; ctx.stroke();
+      // dark slit windows
+      ctx.fillStyle='#000';
+      ctx.fillRect(s.x-r*.65, s.y-r*.18, r*.40, r*.13);
+      ctx.fillRect(s.x+r*.25, s.y-r*.18, r*.40, r*.13);
+      // sandbags at base
+      ctx.fillStyle='#8a7548';
+      for(let i=-2;i<=2;i++){
+        ctx.beginPath();
+        ctx.arc(s.x + i*r*.45, s.y+r*.5, r*.22, 0, Math.PI*2);
+        ctx.fill();
+      }
+      ctx.strokeStyle='#000'; ctx.lineWidth=0.8;
+      for(let i=-2;i<=2;i++){
+        ctx.beginPath();
+        ctx.arc(s.x + i*r*.45, s.y+r*.5, r*.22, 0, Math.PI*2);
+        ctx.stroke();
+      }
+    }
+    // flag badge floating above
+    const badgeR = r*0.55;
+    const badgeY = s.y - r*1.55 - badgeR;
+    ctx.strokeStyle='#000'; ctx.lineWidth=1;
+    ctx.beginPath(); ctx.moveTo(s.x, s.y - r*1.0); ctx.lineTo(s.x, badgeY + badgeR); ctx.stroke();
+    ctx.save(); ctx.translate(s.x, badgeY);
+    drawFlag(ctx, badgeR, s.owner);
+    ctx.restore();
+    // hp bar
+    const hpw=28, hpf=hpw*Math.max(0, s.hp/s.maxHp);
+    ctx.fillStyle='#400'; ctx.fillRect(s.x-hpw/2, s.y+r*0.7+2, hpw, 3);
+    ctx.fillStyle = s.owner===playerCountry?'#4f8':'#f44';
+    ctx.fillRect(s.x-hpw/2, s.y+r*0.7+2, hpf, 3);
+  }
+
+  // divisions — flag-circle ball + per-type silhouette
+  for(const d of divisions){
+    const t = UNIT_TYPES[d.type];
+    const ballR = t.size;
+    const lift = t.air ? 12 : 0; // planes float above the ground
+    const dx = d.x, dy = d.y - lift;
+    // shadow (offset for planes to show altitude)
+    ctx.fillStyle = t.air ? 'rgba(0,0,0,.35)' : 'rgba(0,0,0,.45)';
+    ctx.beginPath();
+    ctx.ellipse(d.x, d.y + (t.air?6:ballR*.55), ballR*1.05, ballR*.4, 0, 0, Math.PI*2);
+    ctx.fill();
+    // Infantry keep their flag-ball body. Tanks and planes draw the
+    // craft itself; the country flag rides above it as a small badge.
+    if(d.type==='mg'){
+      ctx.save(); ctx.translate(dx,dy);
+      drawFlag(ctx, ballR, d.owner);
+      ctx.restore();
+    }
+    // per-type craft silhouette
+    ctx.save(); ctx.translate(dx,dy); ctx.rotate(d.ang||0);
+    ctx.lineCap='round'; ctx.lineJoin='round';
+    if(d.type==='mg'){
+      // belt-fed MG: thick barrel + grey muzzle + bipod V
+      ctx.fillStyle='#000'; ctx.fillRect(-ballR*.25, -ballR*.16, ballR*1.85, ballR*.32);
+      ctx.fillStyle='#444'; ctx.fillRect(ballR*1.6, -ballR*.06, ballR*.30, ballR*.12);
+      ctx.strokeStyle='#000'; ctx.lineWidth=1.4;
+      ctx.beginPath(); ctx.moveTo(ballR*.6, ballR*.05); ctx.lineTo(ballR*.4, ballR*.6); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(ballR*1.0, ballR*.05); ctx.lineTo(ballR*1.2, ballR*.6); ctx.stroke();
+    } else if(d.type==='tank'){
+      // tank: hull + turret box + cannon barrel + muzzle brake
+      ctx.fillStyle='#3a3a3a';
+      ctx.fillRect(-ballR*.95,-ballR*.7, ballR*1.9, ballR*1.4); // hull
+      ctx.strokeStyle='#000'; ctx.lineWidth=1.6;
+      ctx.strokeRect(-ballR*.95,-ballR*.7, ballR*1.9, ballR*1.4);
+      // tracks (top/bottom dark bands)
+      ctx.fillStyle='#1a1a1a';
+      ctx.fillRect(-ballR*.95,-ballR*.85, ballR*1.9, ballR*.18);
+      ctx.fillRect(-ballR*.95, ballR*.67, ballR*1.9, ballR*.18);
+      // turret
+      ctx.fillStyle='#222';
+      ctx.fillRect(-ballR*.5,-ballR*.5, ballR*1.0, ballR*1.0);
+      ctx.strokeRect(-ballR*.5,-ballR*.5, ballR*1.0, ballR*1.0);
+      // cannon barrel
+      ctx.fillStyle='#000'; ctx.fillRect(0,-ballR*.16, ballR*1.85, ballR*.32);
+      ctx.fillStyle='#555'; ctx.fillRect(ballR*1.7, -ballR*.22, ballR*.28, ballR*.44);
+    } else if(d.type==='plane'){
+      // plane: main wing perpendicular + slim fuselage + tail + cockpit + propeller
+      ctx.fillStyle='#2a2a2a';
+      ctx.fillRect(-ballR*.20, -ballR*1.6, ballR*0.40, ballR*3.2); // main wing
+      ctx.fillStyle='#3a3a3a';
+      ctx.fillRect(-ballR*1.2, -ballR*.28, ballR*2.5, ballR*0.56);  // fuselage
+      ctx.strokeStyle='#000'; ctx.lineWidth=1.2;
+      ctx.strokeRect(-ballR*1.2, -ballR*.28, ballR*2.5, ballR*0.56);
+      ctx.fillStyle='#2a2a2a';
+      ctx.fillRect(-ballR*1.05, -ballR*0.8, ballR*0.45, ballR*1.6);  // tail wing
+      // cockpit
+      ctx.fillStyle='#9cf';
+      ctx.fillRect(ballR*0.05, -ballR*.18, ballR*0.55, ballR*.36);
+      // propeller
+      ctx.strokeStyle='#000'; ctx.lineWidth=2;
+      ctx.beginPath(); ctx.moveTo(ballR*1.3, -ballR*0.7); ctx.lineTo(ballR*1.3, ballR*0.7); ctx.stroke();
+    }
+    // muzzle flash
+    if(d.fireFlash>0){
+      const flashX = d.type==='tank' ? ballR*2.0 : (d.type==='plane' ? ballR*1.4 : ballR*1.95);
+      ctx.fillStyle='rgba(255,220,80,'+(d.fireFlash/6)+')';
+      ctx.beginPath(); ctx.arc(flashX, 0, ballR*.45, 0, Math.PI*2); ctx.fill();
+    }
+    ctx.restore();
+    // For tanks and planes the flag is shown as a small badge floating
+    // above the craft, hooked to the unit by a thin pole — never rotates.
+    if(d.type==='tank' || d.type==='plane'){
+      const badgeR = ballR * 0.7;
+      const badgeY = dy - ballR*1.6 - badgeR;
+      ctx.strokeStyle='#000'; ctx.lineWidth=1;
+      ctx.beginPath(); ctx.moveTo(dx, dy - ballR*0.4); ctx.lineTo(dx, badgeY + badgeR); ctx.stroke();
+      ctx.save(); ctx.translate(dx, badgeY);
+      drawFlag(ctx, badgeR, d.owner);
+      ctx.restore();
+    }
+    // tracer line
+    if(d.fireFlash>3 && d.target){
+      ctx.strokeStyle = d.type==='tank' ? 'rgba(255,160,60,.7)' : 'rgba(255,200,80,.55)';
+      ctx.lineWidth = d.type==='tank' ? 1.6 : 1;
+      ctx.beginPath(); ctx.moveTo(dx,dy); ctx.lineTo(d.target.x,d.target.y); ctx.stroke();
+    }
+    // hp bar
+    const hpw=20, hpf=hpw*Math.max(0,d.hp/d.maxHp);
+    ctx.fillStyle='#400'; ctx.fillRect(dx-hpw/2, dy-ballR-7, hpw, 3);
+    ctx.fillStyle = d.owner===playerCountry?'#4f8':'#f44';
+    ctx.fillRect(dx-hpw/2, dy-ballR-7, hpf, 3);
+  }
+
+  // messages
+  ctx.font='14px monospace'; ctx.textAlign='center';
+  let y = 36;
+  for(const m of messages){
+    ctx.fillStyle='rgba(0,0,0,.78)';
+    const w = ctx.measureText(m.text).width + 24;
+    ctx.fillRect(cv.width/2 - w/2, y-14, w, 22);
+    ctx.fillStyle='#ffe14a';
+    ctx.fillText(m.text, cv.width/2, y);
+    y += 26;
+    m.t--;
+  }
+  messages = messages.filter(m=>m.t>0);
+
+  // Build-mode cursor preview — green ring if placement is valid, red otherwise.
+  if(selectedBuild && playerCountry && !gameOver){
+    const item = BUILD_ITEMS.find(i=>i.id===selectedBuild);
+    let valid = playerGold >= item.cost;
+    if(valid){
+      let inOwn = false;
+      for(const c of COUNTRIES){
+        const st = countryState[c.id];
+        if(!st || st.owner!==playerCountry) continue;
+        if(Math.hypot(mouseX-c.capX, mouseY-c.capY) < TERR_R*1.2){inOwn=true; break}
+      }
+      valid = inOwn;
+    }
+    ctx.strokeStyle = valid ? '#4f8' : '#f55';
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(mouseX, mouseY, 16, 0, Math.PI*2); ctx.stroke();
+    ctx.fillStyle = valid ? 'rgba(80,255,140,.85)' : 'rgba(255,80,80,.85)';
+    ctx.font='12px monospace'; ctx.textAlign='center';
+    ctx.fillText(item.name+' · $'+item.cost, mouseX, mouseY-22);
+  }
+
+  // HUD
+  if(playerCountry){
+    const myDivs = divisions.filter(d=>d.owner===playerCountry).length;
+    const enemyDivs = divisions.filter(d=>d.owner!==playerCountry).length;
+    const conquered = COUNTRIES.filter(c=>c.id!==playerCountry && countryState[c.id] && !countryState[c.id].alive && countryState[c.id].owner===playerCountry).length;
+    const totalEnemies = COUNTRIES.length - 1;
+    const me = COUNTRIES.find(c=>c.id===playerCountry);
+    document.getElementById('ui').innerHTML =
+      '<b style="color:#4f8">'+me.name+'</b> · '+me.capital+'<br>'+
+      '<span style="color:#ffe14a;font-size:15px">$'+playerGold+'</span><br>'+
+      'Your divisions: <b>'+myDivs+'</b><br>'+
+      'Enemy divisions: <b>'+enemyDivs+'</b><br>'+
+      'Conquered: <b>'+conquered+' / '+totalEnemies+'</b><br>'+
+      '<small style="color:#9bd">Click map to move · pick a hotbar item to build</small>';
+  }
+}
+
+function loop(){
+  if(playerCountry && !gameOver) step();
+  draw();
+  requestAnimationFrame(loop);
+}
+
+window.onload = init;
+</script>
+</body>
+</html>
