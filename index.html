@@ -42,6 +42,8 @@ p{margin:4px 0;color:#9bd}
 // G20 countries — real-world lon/lat (borrowed from TABS' WORLD_CITIES).
 // Canvas coords (capX/capY) are computed by projectAll() once we know the
 // canvas size, so spacing scales naturally with the window.
+// `nudge` is a screen-space pixel offset added after projection so dense
+// clusters (Europe, East Asia, North America) don't overlap.
 const COUNTRIES = [
   {id:'usa',         name:'USA',          lon:-77, lat:39, capital:'Washington D.C.'},
   {id:'canada',      name:'Canada',       lon:-76, lat:45, capital:'Ottawa'},
@@ -62,12 +64,70 @@ const COUNTRIES = [
   {id:'japan',       name:'Japan',        lon:140, lat:36, capital:'Tokyo'},
   {id:'indonesia',   name:'Indonesia',    lon:107, lat:-6, capital:'Jakarta'},
   {id:'australia',   name:'Australia',    lon:149, lat:-35, capital:'Canberra'},
+  // WWII-era additions
+  {id:'norway',      name:'Norway',       lon:11,  lat:60,  capital:'Oslo'},
+  {id:'sweden',      name:'Sweden',       lon:18,  lat:59,  capital:'Stockholm'},
+  {id:'finland',     name:'Finland',      lon:25,  lat:60,  capital:'Helsinki'},
+  {id:'poland',      name:'Poland',       lon:21,  lat:52,  capital:'Warsaw'},
+  {id:'netherlands', name:'Netherlands',  lon:5,   lat:52,  capital:'Amsterdam'},
+  {id:'spain',       name:'Spain',        lon:-4,  lat:40,  capital:'Madrid'},
+  // Middle East & South Asia
+  {id:'egypt',       name:'Egypt',        lon:31,  lat:30,  capital:'Cairo'},
+  {id:'iran',        name:'Iran',         lon:51,  lat:36,  capital:'Tehran'},
+  {id:'iraq',        name:'Iraq',         lon:44,  lat:33,  capital:'Baghdad'},
+  {id:'israel',      name:'Israel',       lon:35,  lat:32,  capital:'Jerusalem'},
+  {id:'pakistan',    name:'Pakistan',     lon:73,  lat:33,  capital:'Islamabad'},
+  // Europe (additional)
+  {id:'greece',      name:'Greece',       lon:24,  lat:38,  capital:'Athens'},
+  {id:'portugal',    name:'Portugal',     lon:-9,  lat:39,  capital:'Lisbon'},
+  {id:'switzerland', name:'Switzerland',  lon:7,   lat:47,  capital:'Bern'},
+  {id:'austria',     name:'Austria',      lon:16,  lat:48,  capital:'Vienna'},
+  {id:'czechia',     name:'Czechia',      lon:14,  lat:50,  capital:'Prague'},
+  {id:'hungary',     name:'Hungary',      lon:19,  lat:47,  capital:'Budapest'},
+  {id:'romania',     name:'Romania',      lon:26,  lat:45,  capital:'Bucharest'},
+  {id:'ukraine',     name:'Ukraine',      lon:30,  lat:50,  capital:'Kyiv'},
+  {id:'belarus',     name:'Belarus',      lon:28,  lat:54,  capital:'Minsk'},
+  {id:'denmark',     name:'Denmark',      lon:12,  lat:56,  capital:'Copenhagen'},
+  {id:'ireland',     name:'Ireland',      lon:-6,  lat:53,  capital:'Dublin'},
+  {id:'belgium',     name:'Belgium',      lon:4,   lat:51,  capital:'Brussels'},
+  // SE Asia & East Asia
+  {id:'vietnam',     name:'Vietnam',      lon:106, lat:21,  capital:'Hanoi'},
+  {id:'thailand',    name:'Thailand',     lon:100, lat:14,  capital:'Bangkok'},
+  {id:'philippines', name:'Philippines',  lon:121, lat:15,  capital:'Manila'},
+  {id:'mongolia',    name:'Mongolia',     lon:107, lat:48,  capital:'Ulaanbaatar'},
+  {id:'kazakhstan',  name:'Kazakhstan',   lon:71,  lat:51,  capital:'Astana'},
+  // North America extras
+  {id:'greenland',   name:'Greenland',    lon:-42, lat:72,  capital:'Nuuk'},
+  // Africa
+  {id:'nigeria',     name:'Nigeria',      lon:7,   lat:9,   capital:'Abuja'},
+  {id:'ethiopia',    name:'Ethiopia',     lon:38,  lat:9,   capital:'Addis Ababa'},
+  {id:'kenya',       name:'Kenya',        lon:36,  lat:-1,  capital:'Nairobi'},
+  {id:'tanzania',    name:'Tanzania',     lon:35,  lat:-6,  capital:'Dodoma'},
+  {id:'somalia',     name:'Somalia',      lon:46,  lat:5,   capital:'Mogadishu'},
+  {id:'congo_dr',    name:'DR Congo',     lon:15,  lat:-4,  capital:'Kinshasa'},
+  {id:'congo',       name:'Congo',        lon:15,  lat:-1,  capital:'Brazzaville'},
+  {id:'algeria',     name:'Algeria',      lon:3,   lat:28,  capital:'Algiers'},
+  {id:'libya',       name:'Libya',        lon:13,  lat:32,  capital:'Tripoli'},
+  {id:'morocco',     name:'Morocco',      lon:-7,  lat:34,  capital:'Rabat'},
+  {id:'sudan',       name:'Sudan',        lon:32,  lat:15,  capital:'Khartoum'},
+  {id:'madagascar',  name:'Madagascar',   lon:47,  lat:-19, capital:'Antananarivo'},
 ];
 
-// Equirectangular projection bounds — tightened close to the actual data
-// extremes (lon -99..149, lat -35..56) so countries spread across nearly
-// the entire canvas with only a small margin.
-const PROJ = {lonMin:-104, lonMax:154, latMin:-40, latMax:60, padding:30};
+// Equirectangular projection bounds.  Stretched slightly east so Russia's
+// far-eastern polygon (Kamchatka, ~lon 180) fits on screen.
+const PROJ = {lonMin:-130, lonMax:180, latMin:-55, latMax:72, padding:30};
+
+// Project a single (lon, lat) to canvas pixels using the same equirectangular
+// math as projectAll() — used for real-polygon vertices.
+function projectLonLat(lon, lat){
+  const W = cv.width, H = cv.height;
+  const usableW = W - PROJ.padding*2;
+  const usableH = H - PROJ.padding*2;
+  return [
+    PROJ.padding + ((lon - PROJ.lonMin)/(PROJ.lonMax - PROJ.lonMin)) * usableW,
+    PROJ.padding + ((PROJ.latMax - lat)/(PROJ.latMax - PROJ.latMin)) * usableH,
+  ];
+}
 
 function projectAll(){
   const W = cv.width, H = cv.height;
@@ -76,49 +136,113 @@ function projectAll(){
   for(const c of COUNTRIES){
     c.capX = PROJ.padding + ((c.lon - PROJ.lonMin)/(PROJ.lonMax - PROJ.lonMin)) * usableW;
     c.capY = PROJ.padding + ((PROJ.latMax - c.lat)/(PROJ.latMax - PROJ.latMin)) * usableH;
+    // Nudges are intentionally ignored when real polygons render.  They
+    // were a hack to spread out the old uniform circles; with real
+    // outlines we want capitals at their true geographic position.
+  }
+  // Project every city too — same equirectangular formula.
+  for(const ci of CITIES){
+    const [x,y] = projectLonLat(ci.lon, ci.lat);
+    ci.x = x; ci.y = y;
   }
 }
 
-const TERR_R = 60;           // territory radius around capital
-const CAP_TAKE_R = 30;       // how close enemy must be to start capture
-const CAP_DEFEND_R = 70;     // friendly defense radius
+const TERR_R = 38;           // territory radius around capital
+const CAP_TAKE_R = 22;       // how close enemy must be to start capture
+const CAP_DEFEND_R = 50;     // friendly defense radius
 const MAX_DIVS_PER_COUNTRY = 14;
+// Global hard cap — when the world is this saturated, no new spawns happen
+// anywhere.  Prevents thousands of units from crushing the framerate.
+const MAX_DIVS_GLOBAL = 900;
 
 // Three division types — mirrors TABS' mg-div / tank-div / ak-plane.
 // Each type has its own stats. The ball-radius (size) is per-type as well.
 const UNIT_TYPES = {
-  mg:    {hp:220, range:80,  dmg:9,  rate:12, spd:0.11875, size:5.5, color:'#f55', label:'MG'},
-  tank:  {hp:520, range:90,  dmg:28, rate:55, spd:0.075,   size:8,   color:'#7c4', label:'Tank'},
-  plane: {hp:160, range:110, dmg:14, rate:10, spd:0.42,    size:6.5, color:'#aaa', label:'Plane', air:true},
-  blitz: {hp:95,  range:85,  dmg:6,  rate:8,  spd:0.72,    size:5.5, color:'#9df', label:'Blitz Plane', air:true},
-  aa:    {hp:230, range:165, dmg:32, rate:45, spd:0.09,    size:7,   color:'#8fd', label:'AA Defense', airOnly:true},
-  bomber:{hp:260, range:24,  dmg:75, rate:95, spd:0.34,    size:8,   color:'#ccd', label:'Bomber', air:true, aoe:38, bomb:true},
-  arty:  {hp:300, range:190, dmg:55, rate:130, spd:0.065,   size:8,   color:'#da6', label:'Artillery', aoe:34, artillery:true},
+  mg:    {hp:220, range:40,  dmg:9,  rate:12, spd:0.11875, size:2.75, color:'#f55', label:'MG'},
+  tank:  {hp:520, range:50,  dmg:28, rate:55, spd:0.075,   size:4,    color:'#7c4', label:'Tank'},
+  plane: {hp:160, range:50,  dmg:14, rate:10, spd:0.42,    size:3.25, color:'#aaa', label:'Plane', air:true},
+  f22:   {hp:210, range:65,  dmg:18, rate:5,  spd:0.56,    size:3.4,  color:'#8fb8ff', label:'F-22', air:true, highAlt:true},
+  chengdu:{hp:160, range:50, dmg:14, rate:10, spd:0.72,    size:3.25, color:'#ffb36b', label:'Chengdu D-20', air:true, highAlt:true},
+  blitz: {hp:95,  range:85,  dmg:6,  rate:8,  spd:0.72,    size:2.75, color:'#9df', label:'Blitz Plane', air:true},
+  aa:    {hp:230, range:165, dmg:32, rate:45, spd:0.09,    size:3.5,  color:'#8fd', label:'AA Defense', airOnly:true},
+  bomber:{hp:260, range:24,  dmg:75, rate:95, spd:0.34,    size:4,    color:'#ccd', label:'Bomber', air:true, aoe:38, bomb:true},
+  arty:  {hp:300, range:190, dmg:55, rate:130, spd:0.065,  size:4,    color:'#da6', label:'Artillery', aoe:34, artillery:true},
+  destroyer:{hp:540, range:150, dmg:32, rate:55, spd:0.10, size:5,    color:'#69c', label:'Destroyer', naval:true, aoe:10},
+  // Hunter Drone — small, fragile, fast.  Hunts the nearest enemy and
+  // strikes with a short-range AOE blast.  Mass-deployed by drone bases.
+  drone:    {hp:55,  range:30, dmg:28, rate:24, spd:0.55, size:2.6, color:'#9af', label:'Hunter Drone', air:true, aoe:16},
 };
 
 // Per-country military profile.  power = global multiplier on output rate.
 // Per-branch values weight how often each unit type is produced.
 // Higher = faster spawn for that branch.  Russia boosted per request.
 const MILITARY = {
-  usa:        {power:1.5, infantry:1.0, vehicle:1.3, plane:1.5},
-  russia:     {power:1.8, infantry:1.3, vehicle:1.7, plane:1.2},
-  china:      {power:1.5, infantry:1.6, vehicle:1.2, plane:1.0},
+  usa:        {power:8.0, infantry:1.2, vehicle:1.5, plane:1.7},
+  russia:     {power:7.6, infantry:1.5, vehicle:1.9, plane:1.4},
+  china:      {power:7.7, infantry:1.8, vehicle:1.4, plane:1.2},
   india:      {power:1.1, infantry:1.5, vehicle:0.8, plane:0.6},
-  uk:         {power:1.0, infantry:0.8, vehicle:1.0, plane:1.2},
-  france:     {power:1.0, infantry:0.8, vehicle:1.0, plane:1.0},
-  germany:    {power:1.0, infantry:0.8, vehicle:1.3, plane:1.0},
-  japan:      {power:1.0, infantry:0.8, vehicle:0.9, plane:1.2},
-  southkorea: {power:0.9, infantry:1.0, vehicle:1.0, plane:0.9},
+  uk:         {power:3.8, infantry:0.8, vehicle:1.0, plane:1.2},
+  france:     {power:2.7, infantry:0.8, vehicle:1.0, plane:1.0},
+  germany:    {power:2.2, infantry:0.8, vehicle:1.3, plane:1.0},
+  japan:      {power:3.1, infantry:0.8, vehicle:0.9, plane:1.2},
+  southkorea: {power:3.5, infantry:1.0, vehicle:1.0, plane:0.9},
   italy:      {power:0.7, infantry:0.8, vehicle:0.7, plane:0.6},
-  turkey:     {power:0.8, infantry:1.0, vehicle:0.8, plane:0.6},
+  turkey:     {power:2.1, infantry:1.0, vehicle:0.8, plane:0.6},
   saudiarabia:{power:0.7, infantry:0.6, vehicle:0.8, plane:0.8},
-  brazil:     {power:0.7, infantry:1.0, vehicle:0.6, plane:0.5},
+  brazil:     {power:1.3, infantry:1.0, vehicle:0.6, plane:0.5},
   mexico:     {power:0.5, infantry:0.8, vehicle:0.4, plane:0.3},
   argentina:  {power:0.5, infantry:0.8, vehicle:0.5, plane:0.3},
   southafrica:{power:0.5, infantry:0.6, vehicle:0.4, plane:0.3},
   australia:  {power:0.7, infantry:0.6, vehicle:0.6, plane:0.8},
-  canada:     {power:0.7, infantry:0.6, vehicle:0.6, plane:0.6},
+  canada:     {power:2.0, infantry:0.6, vehicle:0.6, plane:0.6},
   indonesia:  {power:0.6, infantry:1.0, vehicle:0.4, plane:0.3},
+  // WWII-era additions
+  norway:     {power:0.5, infantry:0.7, vehicle:0.4, plane:0.4},
+  sweden:     {power:0.7, infantry:0.6, vehicle:0.8, plane:0.7},
+  finland:    {power:0.6, infantry:1.0, vehicle:0.5, plane:0.4},
+  poland:     {power:0.8, infantry:1.1, vehicle:0.7, plane:0.5},
+  netherlands:{power:0.6, infantry:0.6, vehicle:0.6, plane:0.6},
+  spain:      {power:0.7, infantry:0.9, vehicle:0.6, plane:0.6},
+  // Middle East / South Asia
+  egypt:      {power:0.7, infantry:1.0, vehicle:0.5, plane:0.6},
+  iran:       {power:0.8, infantry:1.0, vehicle:0.7, plane:0.5},
+  iraq:       {power:0.5, infantry:0.8, vehicle:0.5, plane:0.3},
+  israel:     {power:0.9, infantry:0.7, vehicle:1.0, plane:1.1},
+  pakistan:   {power:0.9, infantry:1.2, vehicle:0.7, plane:0.6},
+  // Europe (additional)
+  greece:     {power:0.5, infantry:0.7, vehicle:0.5, plane:0.5},
+  portugal:   {power:1.2, infantry:0.5, vehicle:0.4, plane:0.4},
+  switzerland:{power:0.6, infantry:0.8, vehicle:0.6, plane:0.6},
+  austria:    {power:0.5, infantry:0.6, vehicle:0.5, plane:0.5},
+  czechia:    {power:0.6, infantry:0.7, vehicle:0.7, plane:0.5},
+  hungary:    {power:0.5, infantry:0.7, vehicle:0.5, plane:0.4},
+  romania:    {power:0.5, infantry:0.8, vehicle:0.4, plane:0.4},
+  ukraine:    {power:0.7, infantry:1.0, vehicle:0.7, plane:0.5},
+  belarus:    {power:0.5, infantry:0.7, vehicle:0.5, plane:0.4},
+  denmark:    {power:0.4, infantry:0.5, vehicle:0.5, plane:0.5},
+  ireland:    {power:0.3, infantry:0.4, vehicle:0.3, plane:0.3},
+  belgium:    {power:0.5, infantry:0.5, vehicle:0.6, plane:0.5},
+  // SE Asia & East Asia
+  vietnam:    {power:1.6, infantry:1.3, vehicle:0.5, plane:0.4},
+  thailand:   {power:0.5, infantry:0.8, vehicle:0.5, plane:0.4},
+  philippines:{power:0.5, infantry:0.8, vehicle:0.4, plane:0.4},
+  mongolia:   {power:0.4, infantry:0.6, vehicle:0.4, plane:0.3},
+  kazakhstan: {power:0.6, infantry:0.8, vehicle:0.6, plane:0.5},
+  // North America extras
+  greenland:  {power:0.2, infantry:0.3, vehicle:0.2, plane:0.2},
+  // Africa
+  nigeria:    {power:0.6, infantry:1.1, vehicle:0.4, plane:0.4},
+  ethiopia:   {power:0.5, infantry:1.0, vehicle:0.4, plane:0.3},
+  kenya:      {power:0.4, infantry:0.7, vehicle:0.4, plane:0.3},
+  tanzania:   {power:0.4, infantry:0.7, vehicle:0.3, plane:0.3},
+  somalia:    {power:0.3, infantry:0.7, vehicle:0.2, plane:0.2},
+  congo_dr:   {power:0.4, infantry:0.8, vehicle:0.3, plane:0.2},
+  congo:      {power:0.3, infantry:0.5, vehicle:0.2, plane:0.2},
+  algeria:    {power:0.6, infantry:0.7, vehicle:0.6, plane:0.5},
+  libya:      {power:0.4, infantry:0.6, vehicle:0.5, plane:0.4},
+  morocco:    {power:0.5, infantry:0.7, vehicle:0.5, plane:0.4},
+  sudan:      {power:0.4, infantry:0.8, vehicle:0.4, plane:0.3},
+  madagascar: {power:0.3, infantry:0.5, vehicle:0.2, plane:0.2},
 };
 function militaryOf(id){return MILITARY[id] || {power:1, infantry:1, vehicle:1, plane:1}}
 
@@ -126,7 +250,14 @@ function militaryOf(id){return MILITARY[id] || {power:1, infantry:1, vehicle:1, 
 //  • missile — long-range, slow-firing turret. Single high-damage shot.
 //  • bunker  — passive cover. Friendly units within coverR take coverMul× dmg.
 const STRUCTURES = {
-  missile: {hp:400, range:260, dmg:70, rate:240, size:14, label:'Missile Bunker'},
+  missile: {hp:400, range:260, dmg:70, rate:240, size:14, aoe:26, label:'Missile Bunker'},
+  // MG Turret — short-range bunker that absolutely melts infantry with
+  // its very high fire rate.  Less range and less per-shot dmg than the
+  // missile bunker, but ~13× faster fire rate.
+  mgturret: {hp:340, range:160, dmg:14, rate:18, size:12, label:'MG Turret'},
+  // V-2 Silo — launches a slow-then-very-fast accelerating missile every
+  // 20 seconds.  AOE damage, longer range than the missile bunker.
+  v2silo:   {hp:420, range:340, dmg:150, rate:1200, size:15, aoe:38, missileSpeed:0.8, label:'V-2 Silo'},
   bunker:  {hp:600, range:0,   dmg:0,  rate:0,   size:14, coverR:38, coverMul:0.5, label:'Bunker'},
   // Economic buildings — passive gold income while owned & alive.
   // Money producers
@@ -138,21 +269,33 @@ const STRUCTURES = {
   // Vehicle factory — produces ground units (MG crews + tanks).
   // Each cycle burns fuel; runs dry if the player has none.
   vfactory:{hp:380, range:0, dmg:0, rate:0, size:14,
-            mgRate:540, mgFuel:2, tankRate:1200, tankFuel:12, label:'Vehicle Factory'},
+            mgRate:270, mgFuel:2, tankRate:600, tankFuel:12, label:'Vehicle Factory'},
   // Aircraft factory — produces planes only.  Fuel-hungry per cycle.
   afactory:{hp:340, range:0, dmg:0, rate:0, size:14,
-            planeRate:1400, planeFuel:10, label:'Aircraft Factory'},
+            planeRate:700, planeFuel:10, label:'Aircraft Factory'},
+  f22factory:{hp:430, range:0, dmg:0, rate:0, size:15,
+            f22Rate:750, f22Fuel:18, label:'F-22 Factory'},
+  chengdufactory:{hp:430, range:0, dmg:0, rate:0, size:15,
+            chengduRate:600, chengduFuel:14, label:'Chengdu D-20 Factory'},
   aafactory:{hp:320, range:0, dmg:0, rate:0, size:14,
-            aaRate:900, aaFuel:6, label:'AA Factory'},
+            aaRate:450, aaFuel:6, label:'AA Factory'},
   blitzfactory:{hp:280, range:0, dmg:0, rate:0, size:13,
-            blitzRate:520, blitzFuel:5, label:'Blitz Airfield'},
+            blitzRate:260, blitzFuel:5, label:'Blitz Airfield'},
   bfactory:{hp:430, range:0, dmg:0, rate:0, size:15,
-            bomberRate:1700, bomberFuel:22, label:'Bomber Factory'},
+            bomberRate:850, bomberFuel:22, label:'Bomber Factory'},
   artyfactory:{hp:430, range:0, dmg:0, rate:0, size:15,
-            artyRate:1500, artyFuel:16, label:'Artillery Factory'},
+            artyRate:750, artyFuel:16, label:'Artillery Factory'},
   nuke:{hp:520, range:260, dmg:620, rate:900, size:16, aoe:42, missileSpeed:2.1, label:'Nuclear Silo'},
   // Camp — pumps out infantry MG divisions much faster than a factory.
   camp:    {hp:260, range:0, dmg:0, rate:0, size:13, mgRate:240, label:'Camp'},
+  // Shipyard — built inside owned territory, but spawns destroyers out
+  // in the adjacent ocean.  Burns fuel per cycle.
+  shipyard:{hp:380, range:0, dmg:0, rate:0, size:14,
+            destroyerRate:1100, destroyerFuel:14, label:'Shipyard'},
+  // Drone Base — auto-deploys a Hunter Drone every ~2s (120 ticks).
+  // Fuel-light but the drones are AOE; perfect crowd control.
+  dronebase:{hp:320, range:0, dmg:0, rate:0, size:13,
+            droneRate:120, droneFuel:3, label:'Drone Base'},
 };
 
 // Base spawn intervals (ticks).  Divided by (power × branch weight).
@@ -161,7 +304,7 @@ function spawnInterval(countryId, type){
   const m = militaryOf(countryId);
   const w = type==='mg' ? m.infantry : type==='tank' ? m.vehicle : m.plane;
   let v = SPAWN_BASE[type] / Math.max(0.05, w * m.power);
-  if(countryId===playerCountry) v *= 0.7; // home turf bonus
+  if(countryId===playerCountry) v *= 0.5; // home turf bonus — player spawns 2× faster
   return Math.max(80, v);
 }
 
@@ -170,10 +313,167 @@ function _hStripes(ctx,r,c){const h=2*r/c.length;for(let i=0;i<c.length;i++){ctx
 function _vStripes(ctx,r,c){const w=2*r/c.length;for(let i=0;i<c.length;i++){ctx.fillStyle=c[i];ctx.fillRect(-r+i*w,-r,w+1,r*2)}}
 function _star(ctx,cx,cy,sz,col){ctx.fillStyle=col;ctx.beginPath();for(let i=0;i<5;i++){const a=-Math.PI/2+i*Math.PI*2/5;const a2=a+Math.PI/5;ctx.lineTo(cx+Math.cos(a)*sz,cy+Math.sin(a)*sz);ctx.lineTo(cx+Math.cos(a2)*sz*.4,cy+Math.sin(a2)*sz*.4)}ctx.closePath();ctx.fill()}
 
+// Redirect a country's id to its "restored regime" variant when active.
+function effectiveFlagId(id){
+  if(id==='russia'  && ussrRestored)            return 'ussr';
+  if(id==='germany' && naziRestored)            return 'reich';
+  if(id==='china'   && qingRestored)            return 'taiwan';
+  if(id==='japan'   && risingSunRestored)       return 'risingsun';
+  if(id==='mexico'  && mexicanEmpireRestored)   return 'mexempire';
+  if(id==='southkorea' && northKoreaRestored)   return 'northkorea';
+  return id;
+}
+
 function drawFlag(ctx,r,id){
+  id = effectiveFlagId(id);
   ctx.save();
   ctx.beginPath();ctx.arc(0,0,r,0,Math.PI*2);ctx.clip();
   switch(id){
+    case 'ussr':{
+      // Red field with a gold five-pointed star above a hammer-and-sickle.
+      ctx.fillStyle='#CC0000'; ctx.fillRect(-r,-r,r*2,r*2);
+      _star(ctx, -r*.45, -r*.45, r*.20, '#FFD700');
+      ctx.strokeStyle='#FFD700'; ctx.lineWidth=Math.max(1, r*.10);
+      ctx.lineCap='round';
+      // sickle blade — arc from upper-right curving down/left
+      ctx.beginPath();
+      ctx.arc(-r*.35, -r*.10, r*.40, -Math.PI*0.15, Math.PI*0.85);
+      ctx.stroke();
+      // sickle handle
+      ctx.beginPath();
+      ctx.moveTo(-r*.05, -r*.45);
+      ctx.lineTo(r*.05, -r*.10);
+      ctx.stroke();
+      // hammer handle (diagonal)
+      ctx.beginPath();
+      ctx.moveTo(-r*.45, r*.45);
+      ctx.lineTo(r*.05, -r*.10);
+      ctx.stroke();
+      // hammer head
+      ctx.fillStyle='#FFD700';
+      ctx.save();
+      ctx.translate(r*.05, -r*.10);
+      ctx.rotate(-Math.PI/4);
+      ctx.fillRect(-r*.20, -r*.10, r*.30, r*.18);
+      ctx.restore();
+      break;
+    }
+    case 'northkorea':{
+      // DPRK flag: blue/white/red/white/blue horizontal bands, with a white
+      // disc on the left of the red middle band containing a red star.
+      // Bands (top→bottom proportions roughly 2:1:6:1:2 within 2r height).
+      const H = r*2, top = -r;
+      const blueH = H*0.18, whiteH = H*0.06, redH = H - 2*(blueH+whiteH);
+      let yy = top;
+      ctx.fillStyle='#024FA2'; ctx.fillRect(-r, yy, r*2, blueH);  yy += blueH;
+      ctx.fillStyle='#FFFFFF'; ctx.fillRect(-r, yy, r*2, whiteH); yy += whiteH;
+      ctx.fillStyle='#ED1C27'; ctx.fillRect(-r, yy, r*2, redH);   const redCenterY = yy + redH/2; yy += redH;
+      ctx.fillStyle='#FFFFFF'; ctx.fillRect(-r, yy, r*2, whiteH); yy += whiteH;
+      ctx.fillStyle='#024FA2'; ctx.fillRect(-r, yy, r*2, blueH);
+      // white disc on the left of the red stripe
+      ctx.fillStyle='#FFFFFF';
+      ctx.beginPath(); ctx.arc(-r*0.30, redCenterY, r*0.32, 0, Math.PI*2); ctx.fill();
+      // red star inside disc
+      _star(ctx, -r*0.30, redCenterY, r*0.20, '#ED1C27');
+      break;
+    }
+    case 'taiwan':{
+      // Republic of China flag — red field, blue canton (upper-left
+      // quadrant inside the clipped circle), white 12-rayed sun.
+      ctx.fillStyle='#FE0000'; ctx.fillRect(-r,-r,r*2,r*2);
+      ctx.fillStyle='#000095'; ctx.fillRect(-r,-r,r,r);
+      // sun rays — 12 white triangles
+      ctx.save();
+      ctx.translate(-r*.5, -r*.5);
+      ctx.fillStyle='#FFFFFF';
+      for(let i=0;i<12;i++){
+        ctx.save();
+        ctx.rotate(i*Math.PI/6);
+        ctx.beginPath();
+        ctx.moveTo(0, -r*.42);
+        ctx.lineTo(-r*.06, -r*.18);
+        ctx.lineTo( r*.06, -r*.18);
+        ctx.closePath(); ctx.fill();
+        ctx.restore();
+      }
+      // sun disc
+      ctx.fillStyle='#FFFFFF';
+      ctx.beginPath(); ctx.arc(0,0, r*.18, 0, Math.PI*2); ctx.fill();
+      ctx.fillStyle='#000095';
+      ctx.beginPath(); ctx.arc(0,0, r*.13, 0, Math.PI*2); ctx.fill();
+      ctx.restore();
+      break;
+    }
+    case 'risingsun':{
+      // Imperial Japanese naval ensign — white field, red sun disc with
+      // 16 red rays radiating outward.
+      ctx.fillStyle='#FFFFFF'; ctx.fillRect(-r,-r,r*2,r*2);
+      ctx.fillStyle='#BC002D';
+      ctx.save();
+      // 16 triangular rays
+      for(let i=0;i<16;i++){
+        ctx.save();
+        ctx.rotate(i*Math.PI/8);
+        ctx.beginPath();
+        ctx.moveTo(0,0);
+        ctx.lineTo( r*1.4, -r*.10);
+        ctx.lineTo( r*1.4,  r*.10);
+        ctx.closePath(); ctx.fill();
+        ctx.restore();
+      }
+      ctx.restore();
+      // central sun disc
+      ctx.fillStyle='#BC002D';
+      ctx.beginPath(); ctx.arc(0,0, r*.42, 0, Math.PI*2); ctx.fill();
+      break;
+    }
+    case 'mexempire':{
+      // First Mexican Empire (1822-23): green/white/red tricolor with a
+      // gold crown in the centre (simplified — original had a crowned eagle).
+      _vStripes(ctx,r,['#006847','#FFFFFF','#CE1126']);
+      // crown — three points + a band, gold
+      ctx.fillStyle='#E8C547';
+      const cy = r*.0;
+      // band
+      ctx.fillRect(-r*.30, cy+r*.10, r*.60, r*.10);
+      // base ring
+      ctx.fillRect(-r*.32, cy+r*.18, r*.64, r*.06);
+      // three points
+      ctx.beginPath();
+      ctx.moveTo(-r*.30, cy+r*.10);
+      ctx.lineTo(-r*.20, cy-r*.18);
+      ctx.lineTo(-r*.10, cy+r*.10);
+      ctx.lineTo( 0,     cy-r*.26);
+      ctx.lineTo( r*.10, cy+r*.10);
+      ctx.lineTo( r*.20, cy-r*.18);
+      ctx.lineTo( r*.30, cy+r*.10);
+      ctx.closePath(); ctx.fill();
+      // gem dots
+      ctx.fillStyle='#B22234';
+      ctx.beginPath(); ctx.arc(-r*.20, cy-r*.16, r*.04, 0, Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc( 0,     cy-r*.22, r*.04, 0, Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc( r*.20, cy-r*.16, r*.04, 0, Math.PI*2); ctx.fill();
+      break;
+    }
+    case 'reich':{
+      // Red field, white roundel, black Balkenkreuz (Iron Cross) — the
+      // WWII German military's vehicle insignia.  Used here in place of
+      // the swastika; the latter is a hate symbol I won't render.
+      ctx.fillStyle='#B0001A'; ctx.fillRect(-r,-r,r*2,r*2);
+      ctx.fillStyle='#FFFFFF';
+      ctx.beginPath(); ctx.arc(0,0,r*.65,0,Math.PI*2); ctx.fill();
+      ctx.fillStyle='#000000';
+      // thick plus-sign cross with flared arms
+      const t = r*.18;  // half-thickness
+      const L = r*.55;  // arm length
+      ctx.fillRect(-t, -L, t*2, L*2);
+      ctx.fillRect(-L, -t, L*2, t*2);
+      // small white inner outline to give the "flared" look
+      ctx.strokeStyle='#FFFFFF'; ctx.lineWidth=Math.max(1, r*.05);
+      ctx.strokeRect(-t, -L, t*2, L*2);
+      ctx.strokeRect(-L, -t, L*2, t*2);
+      break;
+    }
     case 'argentina':_hStripes(ctx,r,['#74ACDF','#FFFFFF','#74ACDF']);ctx.fillStyle='#F6B40E';ctx.beginPath();ctx.arc(0,0,r*.22,0,Math.PI*2);ctx.fill();break;
     case 'southafrica':_hStripes(ctx,r,['#E03C31','#FFFFFF','#001489']);ctx.fillStyle='#007749';ctx.beginPath();ctx.moveTo(-r,-r);ctx.lineTo(0,0);ctx.lineTo(-r,r);ctx.closePath();ctx.fill();break;
     case 'mexico':_vStripes(ctx,r,['#006847','#FFFFFF','#CE1126']);ctx.fillStyle='#5B3A1B';ctx.beginPath();ctx.arc(0,0,r*.20,0,Math.PI*2);ctx.fill();break;
@@ -193,12 +493,496 @@ function drawFlag(ctx,r,id){
     case 'china':ctx.fillStyle='#DE2910';ctx.fillRect(-r,-r,r*2,r*2);_star(ctx,-r*.45,-r*.45,r*.25,'#FFDE00');_star(ctx,-r*.15,-r*.7,r*.12,'#FFDE00');_star(ctx,0,-r*.5,r*.12,'#FFDE00');_star(ctx,0,-r*.25,r*.12,'#FFDE00');_star(ctx,-r*.15,-r*.05,r*.12,'#FFDE00');break;
     case 'usa':for(let i=0;i<7;i++){ctx.fillStyle=i%2===0?'#B22234':'#FFFFFF';ctx.fillRect(-r,-r+i*(r*2/7),r*2,r*2/7+1)}ctx.fillStyle='#3C3B6E';ctx.fillRect(-r,-r,r,r);_star(ctx,-r*.5,-r*.5,r*.18,'#FFFFFF');break;
     case 'indonesia':_hStripes(ctx,r,['#FF0000','#FFFFFF']);break;
+    // Nordic crosses — coloured field with offset cross
+    case 'norway':{ctx.fillStyle='#BA0C2F';ctx.fillRect(-r,-r,r*2,r*2);
+      ctx.fillStyle='#FFFFFF';
+      ctx.fillRect(-r,-r*.18,r*2,r*.36); ctx.fillRect(-r*.30,-r,r*.36,r*2);
+      ctx.fillStyle='#00205B';
+      ctx.fillRect(-r,-r*.10,r*2,r*.20); ctx.fillRect(-r*.22,-r,r*.20,r*2);
+      break;}
+    case 'sweden':{ctx.fillStyle='#005FA7';ctx.fillRect(-r,-r,r*2,r*2);
+      ctx.fillStyle='#FECC02';
+      ctx.fillRect(-r,-r*.15,r*2,r*.30); ctx.fillRect(-r*.27,-r,r*.30,r*2);
+      break;}
+    case 'finland':{ctx.fillStyle='#FFFFFF';ctx.fillRect(-r,-r,r*2,r*2);
+      ctx.fillStyle='#003580';
+      ctx.fillRect(-r,-r*.15,r*2,r*.30); ctx.fillRect(-r*.27,-r,r*.30,r*2);
+      break;}
+    case 'poland':_hStripes(ctx,r,['#FFFFFF','#DC143C']);break;
+    case 'netherlands':_hStripes(ctx,r,['#AE1C28','#FFFFFF','#21468B']);break;
+    case 'spain':_hStripes(ctx,r,['#AA151B','#F1BF00','#F1BF00','#AA151B']);
+      // simplified gold coat-of-arms patch
+      ctx.fillStyle='#A47723';
+      ctx.fillRect(-r*.45, -r*.20, r*.30, r*.40);
+      break;
+    case 'mongolia':
+      // Vertical red-blue-red tricolor with a yellow Soyombo emblem on
+      // the hoist (simplified to a yellow vertical bar + circle).
+      _vStripes(ctx,r,['#C4272F','#0066B3','#C4272F']);
+      ctx.fillStyle='#F9CF02';
+      ctx.fillRect(-r*.62, -r*.55, r*.10, r*1.1);
+      ctx.beginPath(); ctx.arc(-r*.57, 0, r*.13, 0, Math.PI*2); ctx.fill();
+      break;
+    case 'kazakhstan':
+      // Sky-blue field with a centered gold sun and stylized eagle.
+      ctx.fillStyle='#00AFCA'; ctx.fillRect(-r,-r,r*2,r*2);
+      // sun rays (32 short lines)
+      ctx.strokeStyle='#FEC50C'; ctx.lineWidth=Math.max(1, r*.05);
+      ctx.lineCap='round';
+      for(let i=0;i<16;i++){
+        const a = i*Math.PI/8;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(a)*r*.30, Math.sin(a)*r*.30);
+        ctx.lineTo(Math.cos(a)*r*.55, Math.sin(a)*r*.55);
+        ctx.stroke();
+      }
+      // sun disc
+      ctx.fillStyle='#FEC50C';
+      ctx.beginPath(); ctx.arc(0,0, r*.25, 0, Math.PI*2); ctx.fill();
+      // simplified eagle below sun (two arc strokes for spread wings)
+      ctx.strokeStyle='#FEC50C'; ctx.lineWidth=Math.max(1, r*.06);
+      ctx.beginPath();
+      ctx.moveTo(-r*.40, r*.50);
+      ctx.quadraticCurveTo(-r*.10, r*.30, 0, r*.55);
+      ctx.quadraticCurveTo( r*.10, r*.30,  r*.40, r*.50);
+      ctx.stroke();
+      break;
+    case 'vietnam':
+      // Red field with a centered gold five-pointed star.
+      ctx.fillStyle='#DA251D'; ctx.fillRect(-r,-r,r*2,r*2);
+      _star(ctx, 0, 0, r*.45, '#FFFF00');
+      break;
+    // ─── Middle East ───
+    case 'egypt':_hStripes(ctx,r,['#CE1126','#FFFFFF','#000000']);
+      ctx.fillStyle='#C09300'; ctx.fillRect(-r*.18,-r*.18,r*.36,r*.36); break;
+    case 'iran':_hStripes(ctx,r,['#239F40','#FFFFFF','#DA0000']);
+      ctx.fillStyle='#DA0000'; ctx.beginPath(); ctx.arc(0,0,r*.15,0,Math.PI*2); ctx.fill(); break;
+    case 'iraq':_hStripes(ctx,r,['#CE1126','#FFFFFF','#000000']);
+      ctx.fillStyle='#007A3D'; ctx.font=`${Math.max(6,r*.4)}px sans-serif`; ctx.textAlign='center';
+      ctx.fillText('☪', 0, r*.15); break;
+    case 'israel':ctx.fillStyle='#FFFFFF';ctx.fillRect(-r,-r,r*2,r*2);
+      ctx.fillStyle='#0038B8';
+      ctx.fillRect(-r,-r*.85,r*2,r*.20); ctx.fillRect(-r,r*.65,r*2,r*.20);
+      // Star of David — two overlapping triangles
+      ctx.beginPath();
+      ctx.moveTo(0,-r*.32); ctx.lineTo(r*.28,r*.16); ctx.lineTo(-r*.28,r*.16); ctx.closePath();
+      ctx.moveTo(0,r*.32); ctx.lineTo(r*.28,-r*.16); ctx.lineTo(-r*.28,-r*.16); ctx.closePath();
+      ctx.stroke(); break;
+    case 'pakistan':ctx.fillStyle='#01411C'; ctx.fillRect(-r,-r,r*2,r*2);
+      ctx.fillStyle='#FFFFFF'; ctx.fillRect(-r,-r,r*.5,r*2);
+      // crescent + star on green field
+      ctx.fillStyle='#FFFFFF';
+      ctx.beginPath(); ctx.arc(r*.10,0,r*.30,0,Math.PI*2); ctx.fill();
+      ctx.fillStyle='#01411C';
+      ctx.beginPath(); ctx.arc(r*.20,0,r*.25,0,Math.PI*2); ctx.fill();
+      _star(ctx, r*.45, -r*.05, r*.13, '#FFFFFF'); break;
+    // ─── Europe ───
+    case 'greece':
+      // 9 horizontal blue/white stripes + blue canton w/ white cross
+      for(let i=0;i<9;i++){
+        ctx.fillStyle = i%2===0 ? '#0D5EAF' : '#FFFFFF';
+        ctx.fillRect(-r,-r+i*(r*2/9),r*2,r*2/9+1);
+      }
+      ctx.fillStyle='#0D5EAF'; ctx.fillRect(-r,-r,r,r*5/9);
+      ctx.fillStyle='#FFFFFF';
+      ctx.fillRect(-r*.85, -r*.55, r*.65, r*.15);
+      ctx.fillRect(-r*.60, -r*.80, r*.15, r*.65); break;
+    case 'portugal':_vStripes(ctx,r,['#006600','#006600','#FF0000','#FF0000','#FF0000']);
+      ctx.fillStyle='#FFD700'; ctx.beginPath(); ctx.arc(-r*.15,0,r*.20,0,Math.PI*2); ctx.fill();
+      ctx.strokeStyle='#000'; ctx.lineWidth=1; ctx.stroke(); break;
+    case 'switzerland':ctx.fillStyle='#FF0000'; ctx.fillRect(-r,-r,r*2,r*2);
+      ctx.fillStyle='#FFFFFF';
+      ctx.fillRect(-r*.45,-r*.13,r*.90,r*.26);
+      ctx.fillRect(-r*.13,-r*.45,r*.26,r*.90); break;
+    case 'austria':_hStripes(ctx,r,['#ED2939','#FFFFFF','#ED2939']); break;
+    case 'czechia':ctx.fillStyle='#FFFFFF';ctx.fillRect(-r,-r,r*2,r*2);
+      ctx.fillStyle='#D7141A'; ctx.fillRect(-r,0,r*2,r);
+      ctx.fillStyle='#11457E'; ctx.beginPath();
+      ctx.moveTo(-r,-r); ctx.lineTo(0,0); ctx.lineTo(-r,r); ctx.closePath(); ctx.fill(); break;
+    case 'hungary':_hStripes(ctx,r,['#CE2939','#FFFFFF','#477050']); break;
+    case 'romania':_vStripes(ctx,r,['#002B7F','#FCD116','#CE1126']); break;
+    case 'ukraine':_hStripes(ctx,r,['#005BBB','#FFD500']); break;
+    case 'belarus':ctx.fillStyle='#CE1720';ctx.fillRect(-r,-r,r*2,r*2);
+      ctx.fillStyle='#007C30'; ctx.fillRect(-r,r*.30,r*2,r*.70);
+      ctx.fillStyle='#FFFFFF'; ctx.fillRect(-r,-r,r*.25,r*2);
+      ctx.fillStyle='#CE1720';
+      for(let i=0;i<6;i++){ ctx.fillRect(-r,-r+i*r*.35+r*.05,r*.25,r*.08); } break;
+    case 'denmark':ctx.fillStyle='#C8102E'; ctx.fillRect(-r,-r,r*2,r*2);
+      ctx.fillStyle='#FFFFFF';
+      ctx.fillRect(-r,-r*.13,r*2,r*.26);
+      ctx.fillRect(-r*.30,-r,r*.26,r*2); break;
+    case 'ireland':_vStripes(ctx,r,['#169B62','#FFFFFF','#FF883E']); break;
+    case 'belgium':_vStripes(ctx,r,['#000000','#FAE042','#ED2939']); break;
+    // ─── SE Asia ───
+    case 'thailand':
+      // 5 horizontal bands: red, white, blue (double), white, red
+      ctx.fillStyle='#A51931'; ctx.fillRect(-r,-r,r*2,r*0.30);
+      ctx.fillStyle='#FFFFFF'; ctx.fillRect(-r,-r+r*0.30,r*2,r*0.30);
+      ctx.fillStyle='#2D2A4A'; ctx.fillRect(-r,-r+r*0.60,r*2,r*0.80);
+      ctx.fillStyle='#FFFFFF'; ctx.fillRect(-r,-r+r*1.40,r*2,r*0.30);
+      ctx.fillStyle='#A51931'; ctx.fillRect(-r,-r+r*1.70,r*2,r*0.30); break;
+    case 'philippines':
+      ctx.fillStyle='#0038A8'; ctx.fillRect(-r,-r,r*2,r);
+      ctx.fillStyle='#CE1126'; ctx.fillRect(-r,0,r*2,r);
+      ctx.fillStyle='#FFFFFF'; ctx.beginPath();
+      ctx.moveTo(-r,-r); ctx.lineTo(r*.20,0); ctx.lineTo(-r,r); ctx.closePath(); ctx.fill();
+      _star(ctx, -r*.50, 0, r*.16, '#FCD116'); break;
+    // ─── Greenland ───
+    case 'greenland':
+      ctx.fillStyle='#FFFFFF'; ctx.fillRect(-r,-r,r*2,r);
+      ctx.fillStyle='#D00C33'; ctx.fillRect(-r,0,r*2,r);
+      // off-center disc (left of center)
+      ctx.fillStyle='#D00C33'; ctx.beginPath(); ctx.arc(-r*.15,0,r*.32,Math.PI,0); ctx.fill();
+      ctx.fillStyle='#FFFFFF'; ctx.beginPath(); ctx.arc(-r*.15,0,r*.32,0,Math.PI); ctx.fill();
+      break;
+    // ─── Africa ───
+    case 'nigeria':_vStripes(ctx,r,['#008751','#FFFFFF','#008751']); break;
+    case 'ethiopia':_hStripes(ctx,r,['#078930','#FCDD09','#DA121A']);
+      ctx.fillStyle='#0F47AF'; ctx.beginPath(); ctx.arc(0,0,r*.25,0,Math.PI*2); ctx.fill();
+      _star(ctx,0,0,r*.18,'#FCDD09'); break;
+    case 'kenya':
+      // black/red/green horizontal w/ thin white stripes + shield (simplified to red oval)
+      ctx.fillStyle='#000000'; ctx.fillRect(-r,-r,r*2,r*0.55);
+      ctx.fillStyle='#FFFFFF'; ctx.fillRect(-r,-r+r*0.55,r*2,r*0.10);
+      ctx.fillStyle='#BB0000'; ctx.fillRect(-r,-r+r*0.65,r*2,r*0.70);
+      ctx.fillStyle='#FFFFFF'; ctx.fillRect(-r,-r+r*1.35,r*2,r*0.10);
+      ctx.fillStyle='#006600'; ctx.fillRect(-r,-r+r*1.45,r*2,r*0.55);
+      ctx.fillStyle='#000000'; ctx.beginPath(); ctx.ellipse(0,0,r*.18,r*.24,0,0,Math.PI*2); ctx.fill();
+      ctx.fillStyle='#BB0000'; ctx.beginPath(); ctx.ellipse(0,0,r*.13,r*.18,0,0,Math.PI*2); ctx.fill();
+      break;
+    case 'tanzania':
+      // green/yellow/blue diagonal — black diagonal band w/ yellow borders
+      ctx.fillStyle='#1EB53A'; ctx.beginPath();
+      ctx.moveTo(-r,-r); ctx.lineTo(r,-r); ctx.lineTo(-r,r); ctx.closePath(); ctx.fill();
+      ctx.fillStyle='#00A3DD'; ctx.beginPath();
+      ctx.moveTo(r,-r); ctx.lineTo(r,r); ctx.lineTo(-r,r); ctx.closePath(); ctx.fill();
+      // diagonal band
+      ctx.fillStyle='#FCD116'; ctx.lineWidth=0; ctx.beginPath();
+      ctx.moveTo(-r,r*.35); ctx.lineTo(r*.35,-r); ctx.lineTo(r,-r*.35); ctx.lineTo(-r*.35,r); ctx.closePath(); ctx.fill();
+      ctx.fillStyle='#000000'; ctx.beginPath();
+      ctx.moveTo(-r,r*.18); ctx.lineTo(r*.18,-r); ctx.lineTo(r,-r*.18); ctx.lineTo(-r*.18,r); ctx.closePath(); ctx.fill();
+      break;
+    case 'somalia':ctx.fillStyle='#4189DD'; ctx.fillRect(-r,-r,r*2,r*2);
+      _star(ctx,0,0,r*.45,'#FFFFFF'); break;
+    case 'congo_dr':ctx.fillStyle='#007FFF'; ctx.fillRect(-r,-r,r*2,r*2);
+      // diagonal red band w/ yellow border
+      ctx.fillStyle='#FCD116'; ctx.beginPath();
+      ctx.moveTo(-r,r*.40); ctx.lineTo(r*.40,-r); ctx.lineTo(r,-r*.50); ctx.lineTo(-r*.50,r); ctx.closePath(); ctx.fill();
+      ctx.fillStyle='#CE1021'; ctx.beginPath();
+      ctx.moveTo(-r,r*.25); ctx.lineTo(r*.25,-r); ctx.lineTo(r,-r*.35); ctx.lineTo(-r*.35,r); ctx.closePath(); ctx.fill();
+      _star(ctx, -r*.55, -r*.55, r*.18, '#FCD116'); break;
+    case 'congo':
+      // green/yellow/red diagonal tricolor
+      ctx.fillStyle='#009543'; ctx.beginPath();
+      ctx.moveTo(-r,-r); ctx.lineTo(r,-r); ctx.lineTo(-r,r); ctx.closePath(); ctx.fill();
+      ctx.fillStyle='#DC241F'; ctx.beginPath();
+      ctx.moveTo(r,-r); ctx.lineTo(r,r); ctx.lineTo(-r,r); ctx.closePath(); ctx.fill();
+      ctx.fillStyle='#FBDE4A'; ctx.beginPath();
+      ctx.moveTo(-r,r*.30); ctx.lineTo(r*.30,-r); ctx.lineTo(r,-r*.30); ctx.lineTo(-r*.30,r); ctx.closePath(); ctx.fill();
+      break;
+    case 'algeria':ctx.fillStyle='#006233'; ctx.fillRect(-r,-r,r*2,r*2);
+      ctx.fillStyle='#FFFFFF'; ctx.fillRect(0,-r,r,r*2);
+      // crescent + star centered
+      ctx.fillStyle='#D21034';
+      ctx.beginPath(); ctx.arc(-r*.05,0,r*.30,0,Math.PI*2); ctx.fill();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath(); ctx.arc(r*.05,0,r*.25,0,Math.PI*2); ctx.fill();
+      _star(ctx, r*.30, 0, r*.13, '#D21034'); break;
+    case 'libya':_hStripes(ctx,r,['#E70013','#000000','#000000','#239E46']);
+      ctx.fillStyle='#FFFFFF';
+      ctx.beginPath(); ctx.arc(-r*.05,0,r*.18,0,Math.PI*2); ctx.fill();
+      ctx.fillStyle='#000000';
+      ctx.beginPath(); ctx.arc(r*.02,0,r*.15,0,Math.PI*2); ctx.fill();
+      _star(ctx, r*.20, 0, r*.10, '#FFFFFF'); break;
+    case 'morocco':ctx.fillStyle='#C1272D'; ctx.fillRect(-r,-r,r*2,r*2);
+      // green pentagram outlined (5-point star drawn as connected vertices)
+      ctx.strokeStyle='#006233'; ctx.lineWidth=Math.max(1, r*.06);
+      ctx.beginPath();
+      for(let i=0;i<5;i++){
+        const a = -Math.PI/2 + i*4*Math.PI/5;
+        const x = Math.cos(a)*r*.40, y = Math.sin(a)*r*.40;
+        if(i===0) ctx.moveTo(x,y); else ctx.lineTo(x,y);
+      }
+      ctx.closePath(); ctx.stroke(); break;
+    case 'sudan':_hStripes(ctx,r,['#D21034','#FFFFFF','#000000']);
+      ctx.fillStyle='#007229';
+      ctx.beginPath(); ctx.moveTo(-r,-r); ctx.lineTo(0,0); ctx.lineTo(-r,r); ctx.closePath(); ctx.fill(); break;
+    case 'madagascar':
+      ctx.fillStyle='#FFFFFF'; ctx.fillRect(-r,-r,r*.66,r*2);
+      ctx.fillStyle='#FC3D32'; ctx.fillRect(-r+r*.66,-r,r*1.34,r);
+      ctx.fillStyle='#007E3A'; ctx.fillRect(-r+r*.66,0,r*1.34,r); break;
     default:ctx.fillStyle='#888';ctx.fillRect(-r,-r,r*2,r*2);
   }
   ctx.restore();
-  ctx.strokeStyle='#000';ctx.lineWidth=1.6;
+  ctx.strokeStyle='#000';ctx.lineWidth=0.8;
   ctx.beginPath();ctx.arc(0,0,r,0,Math.PI*2);ctx.stroke();
 }
+
+// Major non-capital cities — each is its own capturable point.  The
+// capital is treated separately (it's the country's win/loss anchor;
+// losing it still topples the whole nation).  Non-capital cities switch
+// owners individually when enemies hold their territory long enough.
+const CITIES = [
+  // USA
+  {country:'usa', name:'New York',     lon:-74, lat:40.7},
+  {country:'usa', name:'Los Angeles',  lon:-118.2, lat:34.1},
+  {country:'usa', name:'Chicago',      lon:-87.7, lat:41.9},
+  {country:'usa', name:'Houston',      lon:-95.4, lat:29.8},
+  // Canada
+  {country:'canada', name:'Toronto',   lon:-79.4, lat:43.7},
+  {country:'canada', name:'Vancouver', lon:-123.1, lat:49.3},
+  // Mexico
+  {country:'mexico', name:'Guadalajara', lon:-103.4, lat:20.7},
+  {country:'mexico', name:'Monterrey',   lon:-100.3, lat:25.7},
+  // Brazil
+  {country:'brazil', name:'São Paulo',   lon:-46.6, lat:-23.5},
+  {country:'brazil', name:'Rio',         lon:-43.2, lat:-22.9},
+  {country:'brazil', name:'Manaus',      lon:-60.0, lat:-3.1},
+  // Argentina
+  {country:'argentina', name:'Córdoba',  lon:-64.2, lat:-31.4},
+  {country:'argentina', name:'Mendoza',  lon:-68.8, lat:-32.9},
+  // UK
+  {country:'uk', name:'Manchester',  lon:-2.2, lat:53.5},
+  {country:'uk', name:'Edinburgh',   lon:-3.2, lat:55.95},
+  // France
+  {country:'france', name:'Marseille', lon:5.4,  lat:43.3},
+  {country:'france', name:'Lyon',      lon:4.85, lat:45.75},
+  // Germany
+  {country:'germany', name:'Munich',   lon:11.6, lat:48.1},
+  {country:'germany', name:'Hamburg',  lon:9.99, lat:53.55},
+  // Italy
+  {country:'italy', name:'Milan',      lon:9.2,  lat:45.5},
+  {country:'italy', name:'Naples',     lon:14.3, lat:40.85},
+  // Spain
+  {country:'spain', name:'Barcelona',  lon:2.17, lat:41.4},
+  {country:'spain', name:'Seville',    lon:-5.97, lat:37.4},
+  // Türkiye
+  {country:'turkey', name:'Istanbul',  lon:28.95, lat:41.0},
+  {country:'turkey', name:'Izmir',     lon:27.15, lat:38.4},
+  // Russia
+  {country:'russia', name:'St. Petersburg', lon:30.3, lat:59.95},
+  {country:'russia', name:'Novosibirsk',    lon:82.9, lat:55.0},
+  {country:'russia', name:'Vladivostok',    lon:131.9, lat:43.1},
+  {country:'russia', name:'Yekaterinburg',  lon:60.6, lat:56.85},
+  // India
+  {country:'india', name:'Mumbai',    lon:72.85, lat:19.1},
+  {country:'india', name:'Bangalore', lon:77.6,  lat:12.97},
+  {country:'india', name:'Kolkata',   lon:88.4,  lat:22.6},
+  // China
+  {country:'china', name:'Shanghai',   lon:121.5, lat:31.2},
+  {country:'china', name:'Guangzhou',  lon:113.3, lat:23.1},
+  {country:'china', name:'Chengdu',    lon:104.1, lat:30.7},
+  {country:'china', name:'Hong Kong',  lon:114.2, lat:22.3},
+  // Japan
+  {country:'japan', name:'Osaka',     lon:135.5, lat:34.7},
+  {country:'japan', name:'Sapporo',   lon:141.4, lat:43.1},
+  // South Korea
+  {country:'southkorea', name:'Busan', lon:129.0, lat:35.2},
+  // Indonesia
+  {country:'indonesia', name:'Surabaya', lon:112.75, lat:-7.25},
+  {country:'indonesia', name:'Medan',    lon:98.7, lat:3.6},
+  // Australia
+  {country:'australia', name:'Sydney',    lon:151.2, lat:-33.9},
+  {country:'australia', name:'Melbourne', lon:144.95, lat:-37.8},
+  {country:'australia', name:'Perth',     lon:115.85, lat:-31.95},
+  // Saudi Arabia
+  {country:'saudiarabia', name:'Mecca',  lon:39.8, lat:21.4},
+  {country:'saudiarabia', name:'Jeddah', lon:39.2, lat:21.5},
+  // South Africa
+  {country:'southafrica', name:'Cape Town',     lon:18.4, lat:-33.9},
+  {country:'southafrica', name:'Johannesburg',  lon:28.05, lat:-26.2},
+  // Norway / Sweden / Finland
+  {country:'norway',  name:'Bergen',     lon:5.3, lat:60.4},
+  {country:'sweden',  name:'Gothenburg', lon:11.97, lat:57.7},
+  {country:'finland', name:'Tampere',    lon:23.8, lat:61.5},
+  // Poland / Netherlands
+  {country:'poland',      name:'Krakow',    lon:19.95, lat:50.05},
+  {country:'netherlands', name:'Rotterdam', lon:4.5, lat:51.9},
+  // Mongolia / Kazakhstan / Vietnam
+  {country:'mongolia',    name:'Erdenet',  lon:104.05, lat:49.0},
+  {country:'kazakhstan',  name:'Almaty',   lon:76.9, lat:43.25},
+  {country:'vietnam',     name:'Ho Chi Minh City', lon:106.7, lat:10.8},
+];
+// City state — owner / alive / capture progress.  Initialized in startGame.
+let cityState = {};
+const CITY_R = 18;        // territory radius around each city (smaller than country TERR_R)
+const CITY_REGION_R = 42; // visible/usable province radius controlled by each city
+const CITY_CAPTURE_TIME = 240;  // ticks of enemy presence to flip a city (~4s)
+
+// Map our country ids to their names in Natural Earth's countries-110m
+// TopoJSON.  When the world atlas finishes loading, REAL_POLYS[id] will
+// hold the real-geography polygon rings; rendering prefers those over
+// the hand-tuned SHAPES below.
+const COUNTRY_NAME_MAP = {
+  usa:'United States of America', canada:'Canada', mexico:'Mexico',
+  brazil:'Brazil', argentina:'Argentina', uk:'United Kingdom',
+  france:'France', germany:'Germany', italy:'Italy', turkey:'Turkey',
+  saudiarabia:'Saudi Arabia', southafrica:'South Africa', russia:'Russia',
+  india:'India', china:'China', southkorea:'South Korea', japan:'Japan',
+  indonesia:'Indonesia', australia:'Australia',
+  norway:'Norway', sweden:'Sweden', finland:'Finland',
+  poland:'Poland', netherlands:'Netherlands', spain:'Spain',
+  egypt:'Egypt', iran:'Iran', iraq:'Iraq', israel:'Israel',
+  pakistan:'Pakistan', greece:'Greece', portugal:'Portugal',
+  switzerland:'Switzerland', austria:'Austria', czechia:'Czechia',
+  hungary:'Hungary', romania:'Romania', ukraine:'Ukraine', belarus:'Belarus',
+  denmark:'Denmark', ireland:'Ireland', belgium:'Belgium',
+  vietnam:'Vietnam', thailand:'Thailand', philippines:'Philippines',
+  mongolia:'Mongolia', kazakhstan:'Kazakhstan',
+  greenland:'Greenland',
+  nigeria:'Nigeria', ethiopia:'Ethiopia', kenya:'Kenya', tanzania:'Tanzania',
+  somalia:'Somalia', congo_dr:'Dem. Rep. Congo', congo:'Congo',
+  algeria:'Algeria', libya:'Libya', morocco:'Morocco', sudan:'Sudan',
+  madagascar:'Madagascar',
+};
+// REAL_POLYS[id] = [[[lon,lat],…], [[lon,lat],…]]  — one or more rings per country.
+// Only the largest ~3 rings are kept (drops outlying islets that would
+// clutter the map).  Filled in by loadWorldMap() once the fetch resolves.
+let REAL_POLYS = {};
+let realMapReady = false;
+
+function _ringArea(ring){
+  let a = 0;
+  for(let i=0,n=ring.length-1;i<n;i++){
+    a += ring[i][0]*ring[i+1][1] - ring[i+1][0]*ring[i][1];
+  }
+  return Math.abs(a/2);
+}
+function _ringCentroid(ring){
+  let cx=0, cy=0;
+  for(const [x,y] of ring){ cx+=x; cy+=y; }
+  return [cx/ring.length, cy/ring.length];
+}
+
+// Some countries (Russia, USA via Aleutians, Fiji) have polygon rings that
+// straddle the antimeridian (lon ±180).  Encoded lons jump from +179 to
+// -179, which makes our equirectangular projection draw a horizontal
+// stripe right across the map.  Detect that case per ring and shift any
+// negative-side points by +360 so the ring stays continuous.
+function _unwrapRing(ring){
+  let hasFarEast=false, hasFarWest=false;
+  for(const [lo,_] of ring){
+    if(lo > 100) hasFarEast = true;
+    if(lo < -100) hasFarWest = true;
+  }
+  if(hasFarEast && hasFarWest){
+    return ring.map(([lo,la])=> lo<0 ? [lo+360, la] : [lo, la]);
+  }
+  return ring;
+}
+
+function loadScript(src, timeout=7000){
+  return new Promise((resolve, reject)=>{
+    const s = document.createElement('script');
+    let done = false;
+    const finish = err=>{
+      if(done) return;
+      done = true;
+      clearTimeout(timer);
+      s.onload = s.onerror = null;
+      if(err) reject(err);
+      else resolve();
+    };
+    const timer = setTimeout(()=>finish(new Error('script timeout: '+src)), timeout);
+    s.onload = ()=>finish();
+    s.onerror = ()=>finish(new Error('script failed: '+src));
+    s.src = src;
+    document.head.appendChild(s);
+  });
+}
+
+async function loadWorldMap(){
+  try {
+    if(typeof topojson === 'undefined'){
+      await loadScript('https://unpkg.com/topojson-client@3');
+    }
+    const res = await fetch('https://unpkg.com/world-atlas@2/countries-110m.json');
+    if(!res.ok) throw new Error('http '+res.status);
+    const topo = await res.json();
+    const feats = topojson.feature(topo, topo.objects.countries).features;
+    for(const id in COUNTRY_NAME_MAP){
+      const name = COUNTRY_NAME_MAP[id];
+      const f = feats.find(x => x.properties.name === name);
+      if(!f) continue;
+      let rings = [];
+      if(f.geometry.type === 'Polygon'){
+        rings.push(f.geometry.coordinates[0]);
+      } else {  // MultiPolygon
+        for(const poly of f.geometry.coordinates) rings.push(poly[0]);
+      }
+      // Unwrap antimeridian-crossing rings (Russia's Chukotka, USA's Aleutians).
+      rings = rings.map(_unwrapRing);
+      // Keep the 3 largest pieces by area — drops tiny outlying islets.
+      rings.sort((a,b)=>_ringArea(b)-_ringArea(a));
+      REAL_POLYS[id] = rings.slice(0, 3);
+    }
+    realMapReady = true;
+    console.log('World atlas loaded:', Object.keys(REAL_POLYS).length, 'countries');
+  } catch(e){
+    console.warn('World atlas load failed; using hand-drawn shapes.', e);
+  }
+}
+loadWorldMap();
+
+// Per-country polygon outlines in normalized [-1, 1] space, drawn around
+// (capX, capY) at scale TERR_R*0.95.  TERR_R remains the gameplay-radius
+// for click/build/collision; only the visual changes.  Shapes are
+// hand-tuned approximations of the real geography.
+const SHAPES = {
+  // USA — wide block w/ Florida peninsula, Texas dipping at Rio Grande, Maine NE notch
+  usa:        [[-1.00,-.05],[-.95,-.45],[-.65,-.60],[-.30,-.65],[.10,-.70],[.45,-.75],[.70,-.65],[.85,-.45],[.92,-.20],[.85,.05],[.80,.30],[.72,.50],[.62,.55],[.62,.78],[.50,.78],[.45,.55],[.20,.55],[-.05,.50],[-.10,.65],[-.30,.85],[-.45,.55],[-.70,.50],[-.92,.30],[-1.00,.05]],
+  // Canada — vast horizontal mass, Hudson Bay indent, Newfoundland east
+  canada:     [[-.95,-.65],[-.85,-.95],[-.55,-.95],[-.20,-.95],[.30,-.85],[.65,-.65],[.85,-.30],[.95,.05],[.65,.30],[.30,.45],[.05,.55],[-.30,.55],[-.65,.55],[-.95,.55],[-.95,.05],[-.85,-.30]],
+  // Mexico — tapering south w/ Yucatan east peninsula
+  mexico:     [[-.95,-.85],[-.55,-.95],[.05,-.85],[.45,-.65],[.55,-.30],[.65,.05],[.85,.20],[.95,.45],[.65,.65],[.30,.55],[.10,.85],[-.20,.55],[-.55,.30],[-.85,-.05],[-.95,-.45]],
+  // Brazil — eastern bulge, Amazon north, tapering south
+  brazil:     [[-.85,-.55],[-.55,-.85],[-.10,-.95],[.30,-.85],[.55,-.45],[.85,-.20],[.95,.10],[.85,.35],[.55,.55],[.30,.75],[.05,.85],[-.30,.65],[-.65,.30],[-.85,-.10]],
+  // Argentina — long thin, tapering to Tierra del Fuego
+  argentina:  [[-.45,-.85],[.10,-.95],[.30,-.65],[.45,-.30],[.55,.10],[.40,.40],[.20,.65],[.10,.85],[-.10,.95],[-.20,.70],[-.20,.40],[-.30,.05],[-.45,-.30],[-.55,-.55]],
+  // UK (Great Britain) — Scotland N w/ pointed Highlands, Wales W bump,
+  // Cornwall pointing SW, East Anglia bulge E
+  uk:         [[-.05,-.95],[.20,-.85],[.10,-.65],[.25,-.50],[.45,-.30],[.55,-.05],[.55,.20],[.35,.30],[.15,.40],[-.15,.55],[-.50,.50],[-.65,.35],[-.45,.20],[-.20,.10],[-.45,-.05],[-.55,-.30],[-.40,-.55],[-.55,-.70],[-.30,-.80]],
+  // France — hexagon w/ Brittany W peninsula
+  france:     [[-.30,-.95],[.20,-.95],[.55,-.65],[.85,-.30],[.95,.05],[.85,.35],[.55,.55],[.20,.85],[-.20,.85],[-.55,.65],[-.85,.30],[-.95,-.10],[-.85,-.45],[-.55,-.65],[-.20,-.85]],
+  // Germany — North Sea N, Bavaria S, irregular E
+  germany:    [[-.55,-.85],[-.10,-.95],[.30,-.85],[.65,-.55],[.85,-.10],[.65,.30],[.30,.55],[-.05,.85],[-.30,.65],[-.65,.30],[-.85,-.05],[-.95,-.45],[-.85,-.65]],
+  // Italy — boot pointing toe SW, heel pointing E (Apulia)
+  italy:      [[-.50,-.95],[-.05,-.95],[.30,-.80],[.55,-.55],[.45,-.30],[.30,-.10],[.20,.10],[.45,.25],[.65,.40],[.55,.55],[.35,.55],[.15,.40],[.05,.55],[-.05,.85],[-.20,.95],[-.30,.75],[-.20,.50],[-.15,.25],[-.30,.05],[-.45,-.15],[-.55,-.40],[-.65,-.65]],
+  // Türkiye — wide horizontal, Bosphorus W
+  turkey:     [[-.95,-.35],[-.75,-.65],[-.35,-.55],[.30,-.50],[.75,-.45],[.95,-.20],[.95,.15],[.65,.40],[.30,.55],[-.10,.60],[-.45,.55],[-.85,.30],[-.95,.05]],
+  // Saudi Arabia — irregular Arabian peninsula w/ Persian Gulf indent
+  saudiarabia:[[-.85,-.65],[-.55,-.85],[-.05,-.85],[.45,-.65],[.65,-.30],[.55,.05],[.65,.30],[.45,.55],[.05,.85],[-.45,.65],[-.85,.30],[-.95,.05],[-.95,-.30]],
+  // South Africa — pentagon w/ Cape S
+  southafrica:[[-.95,-.55],[-.55,-.65],[.05,-.55],[.45,-.35],[.65,-.05],[.55,.30],[.30,.55],[-.05,.85],[-.45,.85],[-.65,.65],[-.85,.30],[-.95,-.05]],
+  // Russia — vast horizontal, ragged Arctic coast N, Kamchatka jutting E,
+  // Caspian/Caucasus indent S, Crimea/Black Sea indent SW
+  russia:     [[-.95,-.45],[-.92,-.75],[-.75,-.92],[-.55,-.95],[-.20,-.85],[.10,-.95],[.45,-.92],[.70,-.85],[.95,-.65],[.98,-.30],[.92,.00],[.85,.20],[.75,.30],[.55,.20],[.35,.35],[.10,.40],[-.20,.50],[-.45,.55],[-.65,.45],[-.75,.30],[-.85,.45],[-.92,.30],[-.95,.05],[-.92,-.20]],
+  // India — triangular w/ Kashmir bulge N, narrowing to Cape Comorin S
+  india:      [[-.85,-.85],[-.45,-.95],[-.10,-.85],[.30,-.75],[.65,-.55],[.70,-.20],[.55,.10],[.40,.35],[.20,.55],[.05,.75],[-.15,.95],[-.30,.70],[-.45,.40],[-.65,.10],[-.85,-.20],[-.95,-.55]],
+  // China — classic rooster: Xinjiang/Tibet W, Manchuria NE peak,
+  // Hainan/Guangdong SE, Yunnan SW
+  china:      [[-.95,-.10],[-.85,-.35],[-.65,-.55],[-.30,-.55],[-.05,-.75],[.25,-.85],[.50,-.65],[.65,-.40],[.85,-.20],[.95,.05],[.85,.30],[.70,.55],[.50,.75],[.25,.85],[.05,.85],[-.10,.65],[-.30,.55],[-.55,.30],[-.75,.10],[-.85,-.05]],
+  // South Korea — peninsula w/ rounded south coast
+  southkorea: [[-.30,-.85],[.20,-.65],[.45,-.30],[.55,.00],[.40,.45],[.15,.85],[-.20,.55],[-.55,.20],[-.55,-.20],[-.35,-.55]],
+  // Japan — sweeping arc, Hokkaido NW, Kyushu SW
+  japan:      [[-.85,-.85],[-.55,-.65],[-.30,-.30],[.05,-.05],[.35,.20],[.70,.55],[.85,.85],[.55,.85],[.20,.45],[-.10,.05],[-.40,-.20],[-.75,-.55]],
+  // Indonesia — elongated archipelago strip
+  indonesia:  [[-.95,-.10],[-.65,-.30],[-.35,-.05],[-.05,.10],[.30,.20],[.55,.05],[.75,-.20],[.85,.05],[.95,.30],[.85,.45],[.55,.40],[.20,.45],[-.20,.35],[-.65,.10],[-.95,.20]],
+  // Australia — continent oval, Cape York N, Gulf of Carpentaria indent
+  australia:  [[-.95,-.20],[-.95,.05],[-.65,.30],[-.30,.45],[.05,.55],[.40,.40],[.65,.20],[.85,-.10],[.55,-.45],[.20,-.65],[-.10,-.55],[-.45,-.65],[-.85,-.50]],
+  // Norway — long peninsula w/ fjord west coast, North Cape
+  norway:     [[.55,-.95],[.65,-.65],[.45,-.30],[.30,.05],[.20,.40],[-.05,.65],[-.30,.85],[-.40,.55],[-.30,.20],[-.10,-.10],[-.20,-.45],[.05,-.85]],
+  // Sweden — long N-S
+  sweden:     [[-.05,-.95],[.30,-.65],[.50,-.30],[.55,.05],[.45,.40],[.30,.65],[.05,.85],[-.20,.55],[-.30,.20],[-.40,-.30],[-.30,-.65]],
+  // Finland — tall asymmetric Karelian east
+  finland:    [[-.20,-.95],[.20,-.85],[.55,-.55],[.65,-.20],[.55,.20],[.30,.55],[-.05,.85],[-.45,.65],[-.65,.30],[-.55,-.10],[-.65,-.45],[-.45,-.85]],
+  // Poland — rectangular w/ Baltic coast N
+  poland:     [[-.85,-.65],[-.30,-.95],[.30,-.85],[.85,-.55],[.95,-.10],[.85,.30],[.65,.65],[.20,.85],[-.30,.65],[-.65,.30],[-.95,-.10],[-.95,-.45]],
+  // Netherlands — small, Frisian coast NE
+  netherlands:[[-.85,-.45],[-.45,-.65],[.05,-.85],[.55,-.65],[.85,-.30],[.85,.05],[.55,.45],[.05,.85],[-.45,.65],[-.85,.30],[-.95,-.05]],
+  // Spain — rectangular Iberian, Galicia NW, Catalonia NE
+  spain:      [[-.95,-.65],[-.55,-.85],[-.05,-.85],[.45,-.85],[.85,-.65],[.95,-.30],[.85,.05],[.65,.30],[.30,.65],[-.10,.85],[-.55,.65],[-.85,.30],[-.95,-.05]],
+};
 
 // Rough territory tint per country, sampled from each flag's primary color
 const FLAG_TINT = {
@@ -206,7 +990,25 @@ const FLAG_TINT = {
   uk:'#012169', france:'#0055A4', germany:'#DD0000', italy:'#009246', turkey:'#E30A17',
   saudiarabia:'#006C35', southafrica:'#007749', russia:'#0039A6', india:'#FF9933',
   china:'#DE2910', southkorea:'#CD2E3A', japan:'#BC002D', indonesia:'#FF0000',
-  australia:'#012169'
+  australia:'#012169',
+  norway:'#BA0C2F', sweden:'#005FA7', finland:'#003580', poland:'#DC143C',
+  netherlands:'#AE1C28', spain:'#C60B1E',
+  egypt:'#CE1126', iran:'#239F40', iraq:'#CE1126', israel:'#0038B8',
+  pakistan:'#01411C', greece:'#0D5EAF', portugal:'#006600',
+  switzerland:'#FF0000', austria:'#ED2939', czechia:'#11457E',
+  hungary:'#477050', romania:'#002B7F', ukraine:'#005BBB', belarus:'#CE1720',
+  denmark:'#C8102E', ireland:'#169B62', belgium:'#FAE042',
+  vietnam:'#DA251D', thailand:'#A51931', philippines:'#0038A8',
+  mongolia:'#C4272F', kazakhstan:'#00AFCA',
+  greenland:'#D00C33',
+  nigeria:'#008751', ethiopia:'#078930', kenya:'#006600', tanzania:'#1EB53A',
+  somalia:'#4189DD', congo_dr:'#007FFF', congo:'#009543',
+  algeria:'#006233', libya:'#239E46', morocco:'#C1272D', sudan:'#D21034',
+  madagascar:'#FC3D32',
+  // Restoration variants — used via effectiveFlagId().
+  ussr:'#CC0000', reich:'#B0001A',
+  taiwan:'#FE0000', risingsun:'#BC002D', mexempire:'#006847',
+  northkorea:'#ED1C27',
 };
 
 // ── State ─────────────────────────────────────────────────────────────────
@@ -221,6 +1023,273 @@ let cv, ctx;
 let gameOver = false;
 let playerGold = 300;
 let playerFuel = 50;
+// Tracks how many of the player's units each foreign country has killed.
+// Used by the "forced into war" rule in applyDamage.
+let playerCasualtiesByAttacker = {};
+// Player-owned tech unlocks.  Each BUILD_ITEM with an `unlockCost` field
+// must be researched once (one-time gold fee) before it can be built.
+let playerUnlocks = new Set();
+// ── Audio (Web Audio + real samples from Wikimedia Commons) ───────────────
+let audioCtx = null;
+const audioBudget = {tick:0, count:0};  // throttle: max 5 sounds per 10ms window
+const audioLastPlayed = {};             // de-dup: same kind within 40ms → skip
+let audioMasterGain = null;             // global master volume node
+const soundBuffers = {};                // decoded AudioBuffers, keyed by kind
+let soundsRequested = false;
+// Public-domain / CC-licensed audio files hosted on Wikimedia Commons.
+// CORS-friendly direct URLs, so we can fetch + decodeAudioData freely.
+const SOUND_URLS = {
+  gunshot:   'https://upload.wikimedia.org/wikipedia/commons/e/ee/Gunshots_8.ogg',
+  explosion: 'https://upload.wikimedia.org/wikipedia/commons/b/b9/Explosion-LS100155.ogg',
+};
+async function loadSamples(){
+  if(soundsRequested) return;
+  soundsRequested = true;
+  const ac = ensureAudio();
+  if(!ac) return;
+  for(const k in SOUND_URLS){
+    try {
+      const res = await fetch(SOUND_URLS[k]);
+      if(!res.ok) throw new Error('http '+res.status);
+      const ab = await res.arrayBuffer();
+      soundBuffers[k] = await ac.decodeAudioData(ab);
+    } catch(e){ /* fall through to synthesis */ }
+  }
+}
+function ensureAudio(){
+  if(audioCtx) return audioCtx;
+  try {
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    // Global master with a soft-clip compressor — keeps overlapping
+    // explosions from blowing out the speakers when battles get busy.
+    audioMasterGain = audioCtx.createGain();
+    audioMasterGain.gain.value = 0.55;
+    const comp = audioCtx.createDynamicsCompressor();
+    comp.threshold.value = -18;
+    comp.knee.value = 20;
+    comp.ratio.value = 8;
+    comp.attack.value = 0.005;
+    comp.release.value = 0.15;
+    audioMasterGain.connect(comp).connect(audioCtx.destination);
+  } catch(e){ audioCtx = null; }
+  return audioCtx;
+}
+// ── Sound synthesis helpers ──────────────────────────────────────────────
+// Build a noise audio buffer of `seconds` length.  Caller can shape it
+// later via filters and gain envelopes.
+function _noiseBuf(ac, seconds){
+  const buf = ac.createBuffer(1, Math.max(1, ac.sampleRate*seconds | 0), ac.sampleRate);
+  const ch = buf.getChannelData(0);
+  for(let i=0;i<ch.length;i++) ch[i] = Math.random()*2-1;
+  return buf;
+}
+
+// Procedurally synthesize a short combat sound at relative volume `vol`.
+// Each kind is multi-layered: a sharp transient + body + sub-thump so it
+// actually sounds like gunfire and explosions, not a buzzer.
+function playSound(kind, vol=1){
+  const ac = ensureAudio();
+  if(!ac) return;
+  // Global throttle: max 5 sounds per 10ms window.
+  const tick = (performance.now()|0) / 10 | 0;
+  if(audioBudget.tick !== tick){ audioBudget.tick = tick; audioBudget.count = 0; }
+  audioBudget.count++;
+  if(audioBudget.count > 5) return;
+  // Per-kind de-dup: don't retrigger the same sound within 40ms.
+  const now = performance.now();
+  if(audioLastPlayed[kind] && now - audioLastPlayed[kind] < 40) return;
+  audioLastPlayed[kind] = now;
+  const t0 = ac.currentTime;
+  const master = ac.createGain();
+  master.gain.value = vol * 0.10;        // lowered from 0.18 — softer overall
+  master.connect(audioMasterGain);        // route through the compressor
+
+  // ── MG / Plane → discrete crisp clicks in rapid succession ────────────
+  // Schedule individual sharp gunshot clicks that blur into a Gatling
+  // "BRRRRT" — but each click is a real noise transient, not amplitude-
+  // modulated rumble (which sounded like flatulence).
+  if(kind === 'mg' || kind === 'plane'){
+    const numShots = 7;
+    const burstDur = 0.11;
+    for(let i=0;i<numShots;i++){
+      const tShot = t0 + i*(burstDur/numShots) + (Math.random()-0.5)*0.004;
+      // Each shot: ~8ms noise click, sharp high-pass for crispness
+      const src = ac.createBufferSource(); src.buffer = _noiseBuf(ac, 0.012);
+      const hp  = ac.createBiquadFilter(); hp.type='highpass'; hp.frequency.value = 1600;
+      const lp  = ac.createBiquadFilter(); lp.type='lowpass';  lp.frequency.value = 5500;
+      const g   = ac.createGain();
+      // Quick attack (1ms), fast exponential decay
+      g.gain.setValueAtTime(0.001, tShot);
+      g.gain.linearRampToValueAtTime(0.9, tShot+0.001);
+      g.gain.exponentialRampToValueAtTime(0.001, tShot+0.018);
+      src.connect(hp).connect(lp).connect(g).connect(master);
+      src.start(tShot);
+    }
+    return;
+  }
+
+  // Real-sample path — use the recorded WAV/OGG when we have it for
+  // cannon / explosion (MG handled above with the Gatling synth).
+  const sampleKey =
+    (kind === 'cannon')  ? 'gunshot' :
+    (kind === 'explode') ? 'explosion' : null;
+  if(sampleKey && soundBuffers[sampleKey]){
+    const src = ac.createBufferSource();
+    src.buffer = soundBuffers[sampleKey];
+    const base = (kind === 'cannon') ? 0.55 : 1.0;
+    src.playbackRate.value = base * (0.93 + Math.random()*0.14);
+    src.connect(master); src.start(t0);
+    const maxDur = 0.6;
+    src.stop(t0 + maxDur);
+    return;
+  }
+
+  if(kind === 'mg' || kind === 'plane'){
+    // ASSAULT RIFLE — 3-layer: sharp crack, body decay, sub-thump.
+    // 1. crack (5ms high-freq) ── the snap you hear closest
+    {
+      const src = ac.createBufferSource(); src.buffer = _noiseBuf(ac, 0.005);
+      const hp  = ac.createBiquadFilter(); hp.type='highpass'; hp.frequency.value=2500;
+      const g   = ac.createGain(); g.gain.value = 1.6;
+      src.connect(hp).connect(g).connect(master); src.start(t0);
+    }
+    // 2. body (60ms, sweep low-pass) ── the meaty "crack-boom"
+    {
+      const src = ac.createBufferSource(); src.buffer = _noiseBuf(ac, 0.06);
+      const lp  = ac.createBiquadFilter(); lp.type='lowpass';
+      lp.frequency.setValueAtTime(1800, t0);
+      lp.frequency.exponentialRampToValueAtTime(380, t0+0.06);
+      const g   = ac.createGain();
+      g.gain.setValueAtTime(0.001, t0);
+      g.gain.linearRampToValueAtTime(1.4, t0+0.003);
+      g.gain.exponentialRampToValueAtTime(0.001, t0+0.07);
+      src.connect(lp).connect(g).connect(master); src.start(t0);
+    }
+    // 3. sub-thump (recoil)
+    {
+      const o = ac.createOscillator(); o.type='sine';
+      o.frequency.setValueAtTime(140, t0);
+      o.frequency.exponentialRampToValueAtTime(50, t0+0.06);
+      const g = ac.createGain();
+      g.gain.setValueAtTime(0.7, t0);
+      g.gain.exponentialRampToValueAtTime(0.001, t0+0.07);
+      o.connect(g).connect(master); o.start(t0); o.stop(t0+0.08);
+    }
+
+  } else if(kind === 'cannon'){
+    // TANK / ARTILLERY — heavy boom: deep thump + long noisy tail + transient.
+    // 1. transient
+    {
+      const src = ac.createBufferSource(); src.buffer = _noiseBuf(ac, 0.008);
+      const hp  = ac.createBiquadFilter(); hp.type='highpass'; hp.frequency.value=1500;
+      const g   = ac.createGain(); g.gain.value = 1.0;
+      src.connect(hp).connect(g).connect(master); src.start(t0);
+    }
+    // 2. body (200ms noise, low-pass)
+    {
+      const src = ac.createBufferSource(); src.buffer = _noiseBuf(ac, 0.22);
+      const lp  = ac.createBiquadFilter(); lp.type='lowpass';
+      lp.frequency.setValueAtTime(1100, t0);
+      lp.frequency.exponentialRampToValueAtTime(180, t0+0.22);
+      const g   = ac.createGain();
+      g.gain.setValueAtTime(0.001, t0);
+      g.gain.linearRampToValueAtTime(1.3, t0+0.005);
+      g.gain.exponentialRampToValueAtTime(0.001, t0+0.25);
+      src.connect(lp).connect(g).connect(master); src.start(t0);
+    }
+    // 3. heavy sub thump (chest punch)
+    {
+      const o = ac.createOscillator(); o.type='sine';
+      o.frequency.setValueAtTime(85, t0);
+      o.frequency.exponentialRampToValueAtTime(32, t0+0.20);
+      const g = ac.createGain();
+      g.gain.setValueAtTime(1.2, t0);
+      g.gain.exponentialRampToValueAtTime(0.001, t0+0.24);
+      o.connect(g).connect(master); o.start(t0); o.stop(t0+0.26);
+    }
+
+  } else if(kind === 'rocket'){
+    // MISSILE LAUNCH — pressure release whoosh + sustained motor rumble + pitch rise.
+    // 1. ignition pop
+    {
+      const src = ac.createBufferSource(); src.buffer = _noiseBuf(ac, 0.04);
+      const hp  = ac.createBiquadFilter(); hp.type='highpass'; hp.frequency.value=600;
+      const g   = ac.createGain();
+      g.gain.setValueAtTime(1.4, t0);
+      g.gain.exponentialRampToValueAtTime(0.001, t0+0.05);
+      src.connect(hp).connect(g).connect(master); src.start(t0);
+    }
+    // 2. motor rumble (500ms band-passed noise sweeping up)
+    {
+      const src = ac.createBufferSource(); src.buffer = _noiseBuf(ac, 0.5);
+      const bp  = ac.createBiquadFilter(); bp.type='bandpass';
+      bp.Q.value = 1.4;
+      bp.frequency.setValueAtTime(250, t0);
+      bp.frequency.exponentialRampToValueAtTime(1200, t0+0.5);
+      const g   = ac.createGain();
+      g.gain.setValueAtTime(0.05, t0);
+      g.gain.linearRampToValueAtTime(0.9, t0+0.10);
+      g.gain.linearRampToValueAtTime(0.001, t0+0.55);
+      src.connect(bp).connect(g).connect(master); src.start(t0);
+    }
+    // 3. low whoosh — exhaust pressure
+    {
+      const o = ac.createOscillator(); o.type='sawtooth';
+      o.frequency.setValueAtTime(60, t0);
+      o.frequency.exponentialRampToValueAtTime(220, t0+0.45);
+      const g = ac.createGain();
+      g.gain.setValueAtTime(0.2, t0);
+      g.gain.exponentialRampToValueAtTime(0.001, t0+0.50);
+      o.connect(g).connect(master); o.start(t0); o.stop(t0+0.55);
+    }
+
+  } else if(kind === 'explode'){
+    // EXPLOSION — deep bass thump + wide noise tail + rumble decay.
+    // 1. initial blast (sharp noise transient)
+    {
+      const src = ac.createBufferSource(); src.buffer = _noiseBuf(ac, 0.06);
+      const lp  = ac.createBiquadFilter(); lp.type='lowpass'; lp.frequency.value=2000;
+      const g   = ac.createGain();
+      g.gain.setValueAtTime(2.0, t0);
+      g.gain.exponentialRampToValueAtTime(0.4, t0+0.06);
+      src.connect(lp).connect(g).connect(master); src.start(t0);
+    }
+    // 2. long noise tail (400ms, low-passed, fades out)
+    {
+      const src = ac.createBufferSource(); src.buffer = _noiseBuf(ac, 0.4);
+      const lp  = ac.createBiquadFilter(); lp.type='lowpass';
+      lp.frequency.setValueAtTime(900, t0);
+      lp.frequency.exponentialRampToValueAtTime(180, t0+0.4);
+      const g   = ac.createGain();
+      g.gain.setValueAtTime(0.001, t0);
+      g.gain.linearRampToValueAtTime(0.9, t0+0.02);
+      g.gain.exponentialRampToValueAtTime(0.001, t0+0.42);
+      src.connect(lp).connect(g).connect(master); src.start(t0);
+    }
+    // 3. seismic sub (slow downward sine sweep)
+    {
+      const o = ac.createOscillator(); o.type='sine';
+      o.frequency.setValueAtTime(70, t0);
+      o.frequency.exponentialRampToValueAtTime(22, t0+0.35);
+      const g = ac.createGain();
+      g.gain.setValueAtTime(1.4, t0);
+      g.gain.exponentialRampToValueAtTime(0.001, t0+0.40);
+      o.connect(g).connect(master); o.start(t0); o.stop(t0+0.42);
+    }
+  }
+}
+// Browsers block audio until a user gesture — start the context on first
+// click, then kick off the Wikimedia sample fetch (decodeAudioData needs
+// a running context).
+window.addEventListener('pointerdown', ()=>{
+  const ac = ensureAudio();
+  if(ac && ac.state === 'suspended') ac.resume();
+  loadSamples();
+}, {once:true});
+// 10-second prep phase at the start of every match — units freeze in
+// place, AI/diplomacy paused, but production + income keep accruing.
+let prepTimer = 0;
+const PREP_PHASE_TICKS = 600;  // 10 seconds at 60 ticks/sec
 let incomeCounter = 0;
 let diplomacyCounter = 0;
 let selectedBuild = null;     // hotbar item currently armed for placement
@@ -230,12 +1299,34 @@ let autoFight = false;        // when true, player divisions auto-target hostile
 let viewZoom = 1;
 let viewX = 0, viewY = 0;     // screen-space pan offset applied after scale
 const ZOOM_MIN = 0.6, ZOOM_MAX = 4;
+// USSR special: Russia can double-click their capital ONCE to restore the
+// Union — gains 2 nuclear silos + 2 camps, but every NATO member declares war.
+let ussrRestored = false;
+// Nazi special: Germany can double-click their capital ONCE to restore the
+// Reich — gains 3 Blitz Airfields, but UK + France (and the rest of NATO)
+// declare war.  Germany is expelled from NATO when this triggers.
+let naziRestored = false;
+// Qing special: China leaves the Eurasian bloc and joins NATO; gains a
+// Vehicle Factory and switches to the Republic-of-China (Taiwan) flag.
+let qingRestored = false;
+// Rising Sun special: Japan gains 3 Aircraft Factories; UK, France, USA
+// (and via cascade the rest of NATO) declare war.
+let risingSunRestored = false;
+// Mexican Empire special: Mexico gains 5 Camps but every country in the
+// world declares war on it.
+let mexicanEmpireRestored = false;
+// North Korea special: South Korea gains 2 Nuclear Silos; China + Japan
+// (and via cascade their allies) declare war.  Korea is expelled from
+// the Pacific Pact so Japan can openly attack without triggering a betrayal cascade.
+let northKoreaRestored = false;
 function screenToWorld(sx, sy){ return [(sx - viewX)/viewZoom, (sy - viewY)/viewZoom]; }
 
 // Hotbar items: things the player can buy and place inside owned territory.
 const BUILD_ITEMS = [
   {id:'bunker',  kind:'structure', name:'Bunker',         cost:300, desc:'Cover · -50% dmg'},
   {id:'missile', kind:'structure', name:'Missile Bunker', cost:450, desc:'Long-range turret'},
+  {id:'mgturret',kind:'structure', name:'MG Turret',      cost:400, desc:'Rapid-fire bunker'},
+  {id:'v2silo',  kind:'structure', name:'V-2 Silo',       cost:500, desc:'20s · accelerating missile'},
   {id:'camp',    kind:'structure', name:'Camp',           cost:280, desc:'Free MG every 4s'},
   {id:'coal',    kind:'structure', name:'Coal Mine',      cost:200, desc:'+2 fuel / sec'},
   {id:'iron',    kind:'structure', name:'Iron Mine',      cost:260, desc:'+2.5 $ / sec'},
@@ -248,6 +1339,8 @@ const BUILD_ITEMS = [
   {id:'bfactory',kind:'structure', name:'Bomber Fct.',    cost:800, desc:'Auto bomber jets'},
   {id:'artyfactory',kind:'structure', name:'Artillery Fct.', cost:760, desc:'Auto artillery'},
   {id:'nuke',    kind:'structure', name:'Nuke Silo',       cost:800, desc:'15s long-range strike'},
+  {id:'shipyard',kind:'structure', name:'Shipyard',        cost:560, desc:'Auto destroyer · 14 fuel'},
+  {id:'dronebase',kind:'structure',name:'Drone Base',      cost:500, unlockCost:200, desc:'Auto drone every 2s'},
 ];
 
 function resizeCanvas(){
@@ -282,6 +1375,7 @@ function init(){
   resizeCanvas();
   window.addEventListener('resize', resizeCanvas);
   cv.addEventListener('click', onClick);
+  cv.addEventListener('dblclick', onDblClick);
   cv.addEventListener('mousemove', e=>{
     const r = cv.getBoundingClientRect();
     const sx = e.clientX - r.left, sy = e.clientY - r.top;
@@ -307,6 +1401,35 @@ function init(){
     if(e.key==='Escape'){selectedBuild=null; updateHotbar()}
     else if(e.key==='h' || e.key==='H'){orderStay()}
     else if(e.key==='a' || e.key==='A'){autoFight = !autoFight; updateHotbar()}
+    else if(e.key==='l' || e.key==='L'){
+      // Liberate the country under the cursor (must be one we've captured)
+      if(!playerCountry || gameOver) return;
+      for(const c of COUNTRIES){
+        if(c.id === playerCountry) continue;
+        const cs = countryState[c.id];
+        if(!cs || cs.owner !== playerCountry) continue;
+        if(Math.hypot(mouseX-c.capX, mouseY-c.capY) < TERR_R*1.5){
+          liberateCountry(c.id);
+          return;
+        }
+      }
+      flash('Hover over a country you have captured, then press L', 180);
+    }
+    else if(e.key==='t' || e.key==='T'){
+      // Propose a non-aggression treaty with the country under the cursor.
+      if(!playerCountry || gameOver) return;
+      for(const c of COUNTRIES){
+        if(c.id === playerCountry) continue;
+        const cs = countryState[c.id];
+        if(!cs || !cs.alive) continue;
+        if(cs.owner !== c.id) continue; // can only treaty with their actual government
+        if(Math.hypot(mouseX-c.capX, mouseY-c.capY) < TERR_R*1.5){
+          proposeTreaty(c.id);
+          return;
+        }
+      }
+      flash('Hover over a sovereign country, then press T to propose a treaty', 180);
+    }
     else if(e.key>='1' && e.key<='9'){
       const idx = parseInt(e.key)-1;
       if(BUILD_ITEMS[idx]){
@@ -334,17 +1457,80 @@ function init(){
   requestAnimationFrame(loop);
 }
 
+
+const BOOSTED_INFRA_IDS = new Set(['usa','russia','china','vietnam','southkorea','japan','germany','portugal','brazil','france','turkey','canada','uk']);
+const BOOSTED_FACTORY_MIX = ['vfactory','afactory','camp','aafactory','blitzfactory','bfactory','artyfactory'];
+function spawnRingStructure(owner, type, cx, cy, i, baseR=58){
+  const ring = Math.floor(i/10);
+  const slot = i % 10;
+  const a = slot * Math.PI*2/10 + ring*0.31;
+  const r = baseR + ring*26;
+  spawnStructure(owner, type, cx + Math.cos(a)*r, cy + Math.sin(a)*r);
+}
+function spawnBoostedInfrastructure(c){
+  if(!BOOSTED_INFRA_IDS.has(c.id)) return;
+  const power = militaryOf(c.id).power;
+  if(countryState[c.id]){
+    countryState[c.id].gold += Math.floor(power * 300);
+    countryState[c.id].fuel += Math.floor(power * 90);
+  }
+  let n = 0;
+  const factoryCount = Math.floor(power / 0.5);
+  for(let i=0;i<factoryCount;i++){
+    spawnRingStructure(c.id, BOOSTED_FACTORY_MIX[i % BOOSTED_FACTORY_MIX.length], c.capX, c.capY, n++);
+  }
+  const bankCount = Math.floor(power / 1.2);
+  for(let i=0;i<bankCount;i++) spawnRingStructure(c.id, 'bank', c.capX, c.capY, n++);
+  const oilCount = Math.floor(power / 2.0);
+  for(let i=0;i<oilCount;i++) spawnRingStructure(c.id, 'oil', c.capX, c.capY, n++);
+  if(c.id==='usa'){
+    spawnRingStructure(c.id, 'f22factory', c.capX, c.capY, n++);
+    spawnRingStructure(c.id, 'f22factory', c.capX, c.capY, n++);
+  }
+  if(c.id==='russia'){
+    for(let i=0;i<3;i++) spawnRingStructure(c.id, 'afactory', c.capX, c.capY, n++);
+  }
+  if(c.id==='china'){
+    spawnRingStructure(c.id, 'chengdufactory', c.capX, c.capY, n++);
+    spawnRingStructure(c.id, 'chengdufactory', c.capX, c.capY, n++);
+  }
+}
+
 function startGame(id){
   playerCountry = id;
+  playerCasualtiesByAttacker = {};
+  playerUnlocks = new Set();
+  prepTimer = PREP_PHASE_TICKS;
+  ussrRestored = false;
+  naziRestored = false;
+  qingRestored = false;
+  risingSunRestored = false;
+  mexicanEmpireRestored = false;
+  northKoreaRestored = false;
+  // Reset alliance memberships in case a previous run expelled or moved members.
+  // Alliances temporarily disabled — empty member lists kill the cascade chaos.
+  // Original members preserved as comments so we can re-enable easily.
+  ALLIANCES.find(a=>a.id==='nato'    ).members = []; // ['usa','canada','uk','france','germany','italy','turkey','norway','netherlands','poland','spain'];
+  ALLIANCES.find(a=>a.id==='eurasian').members = []; // ['russia','china'];
+  ALLIANCES.find(a=>a.id==='pacific' ).members = []; // ['japan','southkorea','australia'];
+  ALLIANCES.find(a=>a.id==='southern').members = []; // ['brazil','argentina','india','southafrica'];
   document.getElementById('picker').style.display='none';
   document.getElementById('ui').style.display='block';
   document.getElementById('hotbar').style.display='flex';
   buildHotbar();
+  // Reset city state at start of game.
+  cityState = {};
+  CITIES.forEach((ci, idx)=>{
+    ci._id = idx;  // simple unique id
+    cityState[idx] = {owner: ci.country, captureProgress: 0, capturer: null};
+  });
   COUNTRIES.forEach(c=>{
     countryState[c.id] = {
       alive:true, owner:c.id, atWarWith:new Set(),
       spawnTimers:{mg:0, tank:0, plane:0},
       gold:220, fuel:40, goldFrac:0, fuelFrac:0, aiTimer:Math.floor(Math.random()*90),
+      liberatedBy:null,
+      treatyWith:new Set(),
     };
     // Each country starts with a small garrison sized to its strength.
     const m = militaryOf(c.id);
@@ -360,10 +1546,20 @@ function startGame(id){
     }
     // Static defenses near every capital. Stronger powers get an extra
     // missile bunker; the player gets one of each plus a second bunker.
+    // Every country starts with a basic bunker for passive cover.
     spawnStructure(c.id, 'bunker',  c.capX + 32, c.capY + 22);
-    spawnStructure(c.id, 'missile', c.capX - 32, c.capY - 22);
-    if(m.power >= 1.2)             spawnStructure(c.id, 'missile', c.capX + 28, c.capY - 30);
-    if(c.id===id)                  spawnStructure(c.id, 'bunker',  c.capX - 28, c.capY + 30);
+    // Missile bunkers are only for countries strong enough to field
+    // strategic defenses (power ≥ 0.7).  Weak nations start undefended.
+    if(m.power >= 0.7) spawnStructure(c.id, 'missile', c.capX - 32, c.capY - 22);
+    if(m.power >= 1.2) spawnStructure(c.id, 'missile', c.capX + 28, c.capY - 30);
+    if(c.id===id)      spawnStructure(c.id, 'bunker',  c.capX - 28, c.capY + 30);
+    // SUPERPOWER BONUS — USA, Russia, China start with extra defenses
+    // and a Vehicle Factory humming from second one.
+    if(c.id==='usa' || c.id==='russia' || c.id==='china'){
+      spawnStructure(c.id, 'missile',  c.capX + 38, c.capY + 36);  // 3rd missile bunker
+      spawnStructure(c.id, 'vfactory', c.capX - 38, c.capY + 30);  // free factory
+    }
+    spawnBoostedInfrastructure(c);
   });
   countryState[id].gold = playerGold;
   countryState[id].fuel = playerFuel;
@@ -371,14 +1567,149 @@ function startGame(id){
   flash('You are '+pc.name+'. Conquer the world!', 240);
 }
 
-function declareWar(aId, bId, reason=''){
+// ── Alliances ─────────────────────────────────────────────────────────────
+// Each country belongs to at most one bloc.  Cascade rules in declareWar:
+//  • Outsider attacks a member  → every other member joins against the attacker.
+//  • A member attacks an outsider → other members join the war on the same side.
+//  • A member attacks a fellow member (betrayal) → every other member of the
+//    bloc declares war on the betrayer.
+// Alliances disabled — empty member lists.  Real members preserved as
+// comments so they can be re-enabled by restoring the arrays.
+const ALLIANCES = [
+  {id:'nato',     name:'NATO',           members:[]}, // ['usa','canada','uk','france','germany','italy','turkey','norway','netherlands','poland','spain']
+  {id:'pacific',  name:'Pacific Pact',   members:[]}, // ['japan','southkorea','australia']
+  {id:'eurasian', name:'Eurasian Bloc',  members:[]}, // ['russia','china']
+  {id:'southern', name:'Southern Union', members:[]}, // ['brazil','argentina','india','southafrica']
+];
+function allianceOf(id){ return ALLIANCES.find(a=>a.members.includes(id)) || null; }
+function alliesOf(id){
+  const a = allianceOf(id);
+  return a ? a.members.filter(m=>m!==id) : [];
+}
+// Two countries are "currently allied" if they share a bloc.  A pact is
+// considered intact only while they're NOT at war (declareWar breaks it).
+function areAllied(aId, bId){
+  if(aId===bId) return false;
+  const a = allianceOf(aId);
+  return !!(a && a.members.includes(bId));
+}
+
+// Liberate a country we've captured.  Restores its independence, locks
+// in permanent peace toward us (they can never declare war on the
+// liberator again), and gives them a small starter garrison.
+function liberateCountry(captiveId){
+  const cs = countryState[captiveId];
+  if(!cs) return false;
+  if(captiveId === playerCountry) return false;
+  if(cs.owner !== playerCountry) return false;
+  const c = COUNTRIES.find(x=>x.id===captiveId);
+  cs.owner = captiveId;
+  cs.alive = true;
+  cs.liberatedBy = playerCountry;
+  cs.atWarWith = new Set();
+  if(countryState[playerCountry]) countryState[playerCountry].atWarWith.delete(captiveId);
+  for(let i=0;i<3;i++){
+    spawnDiv(captiveId, 'mg', c.capX+(Math.random()-.5)*24, c.capY+(Math.random()-.5)*24);
+  }
+  flash('You have liberated '+c.name+'! They will never attack you.', 300);
+  return true;
+}
+
+// Propose a non-aggression treaty with another country.  The target rolls
+// an acceptance check based on relative military strength + a few modifiers.
+// If accepted, both sides record the treaty and can never declare war.
+// If refused, nothing happens (slight flash so the player knows).
+function proposeTreaty(targetId){
+  if(targetId === playerCountry) return false;
+  const cs = countryState[targetId];
+  if(!cs || !cs.alive) return false;
+  // Already have a treaty? No-op.
+  if(cs.treatyWith && cs.treatyWith.has(playerCountry)){
+    flash('You already have a treaty with '+COUNTRIES.find(c=>c.id===targetId).name, 180);
+    return false;
+  }
+  // Acceptance probability — they accept treaties from those who could
+  // threaten them, since the pact buys them safety.  Weak players have
+  // nothing to offer, so they're more likely to be ignored.
+  let chance = 0.65;
+  const ps = militaryStrength(playerCountry), ts = militaryStrength(targetId);
+  const ratio = ps / Math.max(1, ts);
+  if(ratio > 2.5)      chance += 0.25;   // overwhelming player — relief
+  else if(ratio > 1.5) chance += 0.15;
+  else if(ratio < 0.4) chance -= 0.20;   // much weaker — no threat, no deal
+  else if(ratio < 0.7) chance -= 0.10;
+  if(areAtWar(playerCountry, targetId)) chance -= 0.20;
+  const playerConquests = COUNTRIES.filter(c=>c.id!==playerCountry && countryState[c.id]?.owner===playerCountry).length;
+  // Mild penalty: aggressive expansion makes them distrust your word.
+  chance -= playerConquests * 0.02;
+  chance = Math.max(0.15, Math.min(0.97, chance));
+
+  const cname = COUNTRIES.find(c=>c.id===targetId).name;
+  if(Math.random() < chance){
+    cs.treatyWith = cs.treatyWith || new Set();
+    cs.treatyWith.add(playerCountry);
+    const myCs = countryState[playerCountry];
+    myCs.treatyWith = myCs.treatyWith || new Set();
+    myCs.treatyWith.add(targetId);
+    // End any current war between us so the peace is real.
+    cs.atWarWith.delete(playerCountry);
+    myCs.atWarWith.delete(targetId);
+    flash(cname + ' accepted the treaty — non-aggression pact signed!', 260);
+    return true;
+  } else {
+    flash(cname + ' rejected the treaty.', 160);
+    return false;
+  }
+}
+
+function declareWar(aId, bId, reason='', _depth=0){
   if(aId===bId || areAtWar(aId,bId)) return false;
+  // Liberation creates permanent peace BOTH ways — neither side can
+  // declare war.  This prevents the player from accidentally re-igniting
+  // a war with a country they freed (and dragging its allies in via cascade).
+  if(countryState[aId]?.liberatedBy === bId) return false;
+  if(countryState[bId]?.liberatedBy === aId) return false;
+  // Treaty signed?  No war can be declared.
+  if(countryState[aId]?.treatyWith?.has(bId)) return false;
+  if(countryState[bId]?.treatyWith?.has(aId)) return false;
   const a = countryState[aId], b = countryState[bId];
   if(a) a.atWarWith.add(bId);
   if(b) b.atWarWith.add(aId);
   const an = COUNTRIES.find(c=>c.id===aId)?.name || aId;
   const bn = COUNTRIES.find(c=>c.id===bId)?.name || bId;
   flash(an+' declared war on '+bn+(reason ? ' — '+reason : '!'), 260);
+
+  // Alliance cascade — only fired once at the top of the recursion tree.
+  // Recursive declareWar calls during a cascade pass _depth>0 to avoid
+  // re-cascading; they still no-op naturally if already at war, but the
+  // depth guard keeps the betrayal branch from triggering twice.
+  if(_depth === 0){
+    const aBloc = allianceOf(aId);
+    const bBloc = allianceOf(bId);
+    if(aBloc && bBloc && aBloc.id === bBloc.id){
+      // Intra-alliance betrayal: bloc rallies against the aggressor (aId).
+      flash(aBloc.name+' rallies against '+an+' for breaking the pact!', 300);
+      for(const m of aBloc.members){
+        if(m===aId || m===bId) continue;
+        declareWar(m, aId, 'alliance betrayal', _depth+1);
+      }
+    } else {
+      // Defensive support: defender's allies join against the attacker.
+      if(bBloc){
+        for(const m of bBloc.members){
+          if(m===bId) continue;
+          declareWar(m, aId, bBloc.name+' defends '+bn, _depth+1);
+        }
+      }
+      // Offensive support: attacker's allies pile on the target.
+      if(aBloc){
+        for(const m of aBloc.members){
+          if(m===aId) continue;
+          declareWar(m, bId, aBloc.name+' backs '+an, _depth+1);
+        }
+      }
+    }
+  }
   return true;
 }
 
@@ -391,7 +1722,100 @@ function areAtWar(aId, bId){
 
 function spawnDiv(owner, type, x, y){
   const t = UNIT_TYPES[type];
-  divisions.push({owner, type, x, y, hp:t.hp, maxHp:t.hp, tx:x, ty:y, cooldown:0, fireFlash:0, ang:0, target:null});
+  divisions.push({owner, type, x, y, hp:t.hp, maxHp:t.hp, tx:x, ty:y, cooldown:0, fireFlash:0, ang:0, target:null, commanded:false});
+}
+
+// Sea helpers — naval units operate exclusively outside any territory.
+function pointInAnyTerritory(x, y, margin=0){
+  for(const c of COUNTRIES){
+    if(Math.hypot(x-c.capX, y-c.capY) < TERR_R + margin) return true;
+  }
+  for(let idx=0;idx<CITIES.length;idx++){
+    const ci = CITIES[idx];
+    if(Math.hypot(x-ci.x, y-ci.y) < CITY_REGION_R + margin) return true;
+  }
+  return false;
+}
+// Find the nearest open-ocean point to (x,y).  Spiral search — tries
+// every angle at increasing radius until it finds a spot outside all
+// territories.  Used both to spawn ships from coastal shipyards and to
+// clamp naval movement against shorelines.
+function nearestOceanPoint(x, y){
+  if(!pointInAnyTerritory(x, y, 4)) return {x, y};
+  for(let r=TERR_R*0.5; r<=TERR_R*6; r+=TERR_R*0.18){
+    for(let i=0;i<32;i++){
+      const a = (i/32)*Math.PI*2;
+      const px = x+Math.cos(a)*r, py = y+Math.sin(a)*r;
+      if(!pointInAnyTerritory(px, py, 4)) return {x:px, y:py};
+    }
+  }
+  return {x: x+TERR_R*2.5, y};
+}
+
+// Border helpers — only enforced for the player's units.  Returns true if
+// the unit is currently inside any owned territory (capital circle).
+function inOwnedTerritory(d){
+  for(const c of COUNTRIES){
+    const st = countryState[c.id];
+    if(!st || st.owner !== d.owner) continue;
+    if(Math.hypot(d.x-c.capX, d.y-c.capY) < TERR_R) return true;
+  }
+  for(let idx=0;idx<CITIES.length;idx++){
+    const ci = CITIES[idx];
+    const cs = cityState[idx];
+    if(!cs || cs.owner !== d.owner) continue;
+    if(Math.hypot(d.x-ci.x, d.y-ci.y) < CITY_REGION_R) return true;
+  }
+  return false;
+}
+// Returns the closest point inside any owned territory (capital edge if outside).
+function nearestOwnedPoint(d){
+  let best = null, bestDist = Infinity;
+  for(const c of COUNTRIES){
+    const st = countryState[c.id];
+    if(!st || st.owner !== d.owner) continue;
+    const dx = d.x-c.capX, dy = d.y-c.capY;
+    const dist = Math.hypot(dx, dy);
+    if(dist < bestDist){
+      bestDist = dist;
+      if(dist <= TERR_R*0.9){
+        best = {x:d.x, y:d.y};
+      } else {
+        best = {x: c.capX + dx/dist*TERR_R*0.9, y: c.capY + dy/dist*TERR_R*0.9};
+      }
+    }
+  }
+  for(let idx=0;idx<CITIES.length;idx++){
+    const ci = CITIES[idx];
+    const cs = cityState[idx];
+    if(!cs || cs.owner !== d.owner) continue;
+    const dx = d.x-ci.x, dy = d.y-ci.y;
+    const dist = Math.hypot(dx, dy);
+    if(dist < bestDist){
+      bestDist = dist;
+      if(dist <= CITY_REGION_R*0.9){
+        best = {x:d.x, y:d.y};
+      } else {
+        best = {x: ci.x + dx/dist*CITY_REGION_R*0.9, y: ci.y + dy/dist*CITY_REGION_R*0.9};
+      }
+    }
+  }
+  return best || {x:d.x, y:d.y};
+}
+
+function ownsTerritoryAt(owner, x, y, buildScale=1){
+  for(const c of COUNTRIES){
+    const st = countryState[c.id];
+    if(!st || st.owner!==owner) continue;
+    if(Math.hypot(x-c.capX, y-c.capY) < TERR_R*buildScale) return true;
+  }
+  for(let idx=0;idx<CITIES.length;idx++){
+    const ci = CITIES[idx];
+    const cs = cityState[idx];
+    if(!cs || cs.owner!==owner) continue;
+    if(Math.hypot(x-ci.x, y-ci.y) < CITY_REGION_R*buildScale) return true;
+  }
+  return false;
 }
 
 function spawnStructure(owner, type, x, y){
@@ -401,15 +1825,32 @@ function spawnStructure(owner, type, x, y){
 
 function canDamage(attackerOwner, targetOwner){
   if(attackerOwner===targetOwner) return false;
+  // Bloc-mates protect each other unless the pact has been broken by a
+  // formal war declaration (e.g. homeland invasion or betrayal).
+  if(areAllied(attackerOwner, targetOwner) && !areAtWar(attackerOwner, targetOwner)) return false;
+  // Liberation is symmetric peace — neither liberator nor liberated can
+  // damage the other.  Stops the player from accidentally re-attacking.
+  if(countryState[attackerOwner]?.liberatedBy === targetOwner) return false;
+  if(countryState[targetOwner]?.liberatedBy === attackerOwner) return false;
+  // Treaty: signed non-aggression pact blocks all damage in both directions.
+  if(countryState[attackerOwner]?.treatyWith?.has(targetOwner)) return false;
+  if(countryState[targetOwner]?.treatyWith?.has(attackerOwner)) return false;
   return areAtWar(attackerOwner, targetOwner) || attackerOwner===playerCountry;
 }
 
+// Returns true if a unit is currently standing inside its own country's
+// home territory.  Used by the "stay home, stay neutral" rule.
+function inOwnHome(d){
+  const home = COUNTRIES.find(c=>c.id===d.owner);
+  if(!home) return false;
+  return Math.hypot(d.x-home.capX, d.y-home.capY) < TERR_R;
+}
+
 // Apply damage to a unit, applying friendly bunker cover if any is in range.
-// If the player draws first blood, that casualty is what starts the war.
+// First casualty triggers a war declaration — except if BOTH the attacker
+// and defender are in their respective home territories and not yet at
+// war, in which case neutrality holds and no war is declared.
 function applyDamage(unit, dmg, attackerOwner){
-  if(attackerOwner===playerCountry && unit.owner!==playerCountry && !areAtWar(playerCountry, unit.owner)){
-    declareWar(playerCountry, unit.owner, 'first casualties');
-  }
   if(unit.owner){
     for(const b of structures){
       if(b.type!=='bunker' || b.owner!==unit.owner) continue;
@@ -419,7 +1860,20 @@ function applyDamage(unit, dmg, attackerOwner){
       }
     }
   }
+  // First-casualties auto-war (player vs neutral).  Skip if the target is
+  // sitting in its own home — neutrality holds while everyone's home.
+  if(attackerOwner===playerCountry && unit.owner!==playerCountry && !areAtWar(playerCountry, unit.owner)){
+    if(!inOwnHome(unit)){
+      declareWar(playerCountry, unit.owner, 'first casualties');
+    }
+  }
   unit.hp -= dmg;
+  // "Return fire" — when a player unit takes damage, flag it as defensive
+  // for the next 10 seconds.  Defensive units will auto-engage attackers
+  // even though they weren't explicitly commanded.
+  if(unit.owner === playerCountry && attackerOwner && attackerOwner !== playerCountry){
+    unit.defensiveTimer = 600;
+  }
 }
 
 function applyAreaDamage(attackerOwner, x, y, radius, dmg){
@@ -442,6 +1896,8 @@ function applyAreaDamage(attackerOwner, x, y, radius, dmg){
 }
 
 function createExplosion(x, y, radius, dmg){
+  // Volume scales gently with blast radius so a nuke sounds heavier than a tank shell.
+  playSound('explode', Math.min(1.5, 0.4 + radius/60));
   explosions.push({
     x, y,
     r:radius,
@@ -456,9 +1912,39 @@ function createExplosion(x, y, radius, dmg){
   });
 }
 
-function launchProjectile(owner, x, y, tx, ty, aoe, dmg, speed, color){
+function regionSeed(label){
+  let h = 2166136261;
+  for(let i=0;i<label.length;i++){
+    h ^= label.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function drawRegionBlob(x, y, r, tint, label, ownedByPlayer=false, dash=false){
+  const seed = regionSeed(label);
+  ctx.beginPath();
+  for(let i=0;i<18;i++){
+    const a = -Math.PI/2 + i*Math.PI*2/18;
+    const wobble = 0.86 + (((seed >>> ((i%8)*3)) & 7) / 7) * 0.22;
+    const rr = r * wobble;
+    const px = x + Math.cos(a)*rr;
+    const py = y + Math.sin(a)*rr;
+    if(i===0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fillStyle = tint+'28';
+  ctx.fill();
+  ctx.strokeStyle = ownedByPlayer ? 'rgba(80,255,140,.75)' : tint;
+  ctx.lineWidth = ownedByPlayer ? 2 : 1.2;
+  if(dash) ctx.setLineDash([4,3]);
+  ctx.stroke();
+  if(dash) ctx.setLineDash([]);
+}
+
+function launchProjectile(owner, x, y, tx, ty, aoe, dmg, speed, color, opts){
   const ang = Math.atan2(ty-y, tx-x);
-  projectiles.push({owner, x, y, tx, ty, aoe, dmg, speed, color, ang});
+  projectiles.push({owner, x, y, tx, ty, aoe, dmg, speed, color, ang, ...(opts||{})});
 }
 
 function findSiloTarget(s){
@@ -522,13 +2008,23 @@ function updateHotbar(){
     if(!el) continue;
     el.classList.toggle('sel', selectedBuild===item.id);
     el.classList.toggle('cant', !canAfford(item));
+    // Show one-time unlock cost in the price label until purchased
+    const ct = el.querySelector('.ct');
+    if(ct){
+      const needsUnlock = item.unlockCost && !playerUnlocks.has(item.id);
+      ct.textContent = needsUnlock
+        ? '$'+(item.cost+item.unlockCost)+' ('+item.cost+'+'+item.unlockCost+' R&D)'
+        : '$'+item.cost;
+    }
   }
   const ab = document.getElementById('autoBtn');
   if(ab) ab.classList.toggle('sel', autoFight);
 }
 
 function canAfford(item){
-  return playerGold >= item.cost && (!item.fuelCost || playerFuel >= item.fuelCost);
+  const needsUnlock = item.unlockCost && !playerUnlocks.has(item.id);
+  const totalCost = item.cost + (needsUnlock ? item.unlockCost : 0);
+  return playerGold >= totalCost && (!item.fuelCost || playerFuel >= item.fuelCost);
 }
 
 function resourcesOf(owner){
@@ -565,7 +2061,7 @@ function addResources(owner, gold, fuel){
 function orderStay(){
   let n = 0;
   for(const d of divisions){
-    if(d.owner===playerCountry){d.tx = d.x; d.ty = d.y; n++}
+    if(d.owner===playerCountry){d.tx = d.x; d.ty = d.y; d.commanded = false; n++}
   }
   if(n>0) flash(n+' divisions holding position');
 }
@@ -575,16 +2071,17 @@ function orderStay(){
 function tryBuild(id, x, y){
   const item = BUILD_ITEMS.find(i=>i.id===id);
   if(!item) return;
-  if(playerGold < item.cost){flash('Not enough gold for '+item.name); return}
+  // One-time research unlock — first build pays cost + unlockCost.
+  const needsUnlock = item.unlockCost && !playerUnlocks.has(id);
+  const totalCost = item.cost + (needsUnlock ? item.unlockCost : 0);
+  if(playerGold < totalCost){flash('Not enough gold for '+item.name+(needsUnlock?' (incl. $'+item.unlockCost+' research)':'')); return}
   if(item.fuelCost && playerFuel < item.fuelCost){flash('Not enough fuel for '+item.name+' (need '+item.fuelCost+')'); return}
-  let inOwn = false;
-  for(const c of COUNTRIES){
-    const st = countryState[c.id];
-    if(!st || st.owner!==playerCountry) continue;
-    if(Math.hypot(x-c.capX, y-c.capY) < TERR_R*1.2){inOwn=true; break}
+  if(!ownsTerritoryAt(playerCountry, x, y, 1.2)){flash('Must place inside your own territory'); return}
+  if(!spendResources(playerCountry, totalCost, item.fuelCost||0)) return;
+  if(needsUnlock){
+    playerUnlocks.add(id);
+    flash(item.name+' researched! Future builds cost $'+item.cost, 240);
   }
-  if(!inOwn){flash('Must place inside your own territory'); return}
-  if(!spendResources(playerCountry, item.cost, item.fuelCost||0)) return;
   if(item.kind==='unit') spawnDiv(playerCountry, item.id, x, y);
   else spawnStructure(playerCountry, item.id, x, y);
   updateHotbar();
@@ -601,12 +2098,17 @@ function structureCount(owner, type){
 }
 
 function placeFor(owner){
-  const terr = ownedTerritories(owner);
+  const terr = ownedTerritories(owner).map(c=>({x:c.capX, y:c.capY, r:TERR_R}));
+  for(let idx=0;idx<CITIES.length;idx++){
+    const cs = cityState[idx];
+    const ci = CITIES[idx];
+    if(cs && cs.owner===owner) terr.push({x:ci.x, y:ci.y, r:CITY_REGION_R});
+  }
   if(!terr.length) return null;
   const c = terr[Math.floor(Math.random()*terr.length)];
   const a = Math.random()*Math.PI*2;
-  const r = 18 + Math.random()*TERR_R*0.65;
-  return {x:c.capX+Math.cos(a)*r, y:c.capY+Math.sin(a)*r};
+  const r = 18 + Math.random()*c.r*0.65;
+  return {x:c.x+Math.cos(a)*r, y:c.y+Math.sin(a)*r};
 }
 
 function aiBuy(owner, type){
@@ -654,6 +2156,21 @@ function runNpcAI(){
   }
 }
 
+// A country is alive if it owns ANY of its territories — its capital OR
+// any of its named non-capital cities.  Losing the capital alone isn't
+// enough to topple a nation that still holds even one inland city.
+function recomputeAlive(countryId){
+  const st = countryState[countryId];
+  if(!st) return;
+  if(st.owner === countryId){ st.alive = true; return; }
+  for(let idx=0;idx<CITIES.length;idx++){
+    if(CITIES[idx].country === countryId && cityState[idx]?.owner === countryId){
+      st.alive = true; return;
+    }
+  }
+  st.alive = false;
+}
+
 function activeWars(id){
   const st = countryState[id];
   if(!st || !st.atWarWith) return 0;
@@ -688,6 +2205,10 @@ function militaryStrength(id){
   return score;
 }
 
+const EUROPE_IDS = new Set(['uk','france','germany','italy','turkey','russia','norway','netherlands','poland','spain']);
+function isEuropeanCountry(id){ return EUROPE_IDS.has(id); }
+function isEuropeanRivalry(aId, bId, dist){ return isEuropeanCountry(aId) && isEuropeanCountry(bId) && dist < 230; }
+
 function nearestOwnedDistance(aId, bId){
   let best = Infinity;
   for(const a of ownedTerritories(aId)){
@@ -710,16 +2231,20 @@ function warScore(attackerId, targetId){
   const ratio = aPower / Math.max(1, bPower);
   const dist = nearestOwnedDistance(attackerId, targetId);
   const nearby = dist < 190;
+  const acrossMap = dist > 260;
   const targetRich = ownedTerritories(targetId).length + resourcesOf(targetId).gold/450;
   const targetBusy = bWars * 10;
-  const playerThreat = targetId===playerCountry
-    ? COUNTRIES.filter(c=>c.id!==playerCountry && countryState[c.id] && countryState[c.id].owner===playerCountry).length * 7
+  const europeanRivalry = isEuropeanRivalry(attackerId, targetId, dist) ? 22 : 0;
+  const playerConquests = targetId===playerCountry
+    ? COUNTRIES.filter(c=>c.id!==playerCountry && countryState[c.id] && countryState[c.id].owner===playerCountry).length
     : 0;
+  const playerThreat = playerConquests * 7;
+  if(acrossMap && playerConquests < 3) return -Infinity;
   const nukeThreat = structures.some(s=>s.owner===targetId && s.type==='nuke') ? 10 : 0;
   const borderPressure = nearby ? 18 : Math.max(-16, 8 - dist/28);
   const overextensionPenalty = aWars * 18 + (ratio < 1 ? 20 : 0);
 
-  return ratio*34 + borderPressure + targetBusy + targetRich*2 + playerThreat + nukeThreat - overextensionPenalty - 34;
+  return ratio*34 + borderPressure + targetBusy + targetRich*2 + playerThreat + nukeThreat + europeanRivalry - overextensionPenalty - 34;
 }
 
 function runDiplomacy(){
@@ -735,8 +2260,12 @@ function runDiplomacy(){
       }
     }
   }
-  if(best && Math.random() < Math.min(0.45, (best.score-20)/45)){
-    const reason = best.b===playerCountry ? 'containing your rise' : 'strategic opportunity';
+  if(best){
+    const dist = nearestOwnedDistance(best.a, best.b);
+    const europeanRivalry = isEuropeanRivalry(best.a, best.b, dist);
+    const warChance = Math.min(europeanRivalry ? 0.65 : 0.45, (best.score-20)/(europeanRivalry ? 34 : 45));
+    if(Math.random() >= warChance) return;
+    const reason = best.b===playerCountry && dist > 260 ? 'containing your rise' : europeanRivalry ? 'European rivalry' : 'strategic opportunity';
     declareWar(best.a, best.b, reason);
   }
 }
@@ -757,11 +2286,156 @@ function onClick(e){
     const a = (i%8)*Math.PI/4;
     d.tx = x + Math.cos(a)*ring*16;
     d.ty = y + Math.sin(a)*ring*16;
+    d.commanded = true; // explicit player order overrides the border rule
   });
+}
+
+// Country-specific double-click "restoration" events.
+//  • Russia → USSR: 2 nuclear silos + 2 camps, NATO declares war.
+//  • Germany → Reich: 3 Blitz Airfields, UK & France (and NATO) declare war.
+function onDblClick(e){
+  if(!playerCountry || gameOver) return;
+  const r = cv.getBoundingClientRect();
+  const sx = e.clientX - r.left, sy = e.clientY - r.top;
+  const [x, y] = screenToWorld(sx, sy);
+  const cap = COUNTRIES.find(c=>c.id===playerCountry);
+  if(!cap) return;
+  if(Math.hypot(x-cap.capX, y-cap.capY) > TERR_R*1.2) return; // must dbl-click own territory
+  if(playerCountry==='russia'  && !ussrRestored)            restoreUSSR();
+  if(playerCountry==='germany' && !naziRestored)            restoreNazi();
+  if(playerCountry==='china'   && !qingRestored)            restoreQing();
+  if(playerCountry==='japan'   && !risingSunRestored)       restoreRisingSun();
+  if(playerCountry==='mexico'  && !mexicanEmpireRestored)   restoreMexicanEmpire();
+  if(playerCountry==='southkorea' && !northKoreaRestored)   restoreNorthKorea();
+}
+
+function restoreUSSR(){
+  if(ussrRestored) return;
+  ussrRestored = true;
+  const cap = COUNTRIES.find(c=>c.id==='russia');
+  // 2 nuclear silos flanking the capital, 2 camps below.
+  spawnStructure('russia', 'nuke',  cap.capX - 44, cap.capY - 38);
+  spawnStructure('russia', 'nuke',  cap.capX + 44, cap.capY - 38);
+  spawnStructure('russia', 'camp',  cap.capX - 38, cap.capY + 36);
+  spawnStructure('russia', 'camp',  cap.capX + 38, cap.capY + 36);
+  flash('☭ THE SOVIET UNION IS RESTORED ☭', 360);
+  // NATO immediately hates you.  declareWar will cascade through alliances,
+  // so triggering one declaration would already pull in the rest, but we
+  // call it explicitly per-member so the flash log reads cleanly.
+  const nato = ALLIANCES.find(a=>a.id==='nato');
+  if(nato){
+    for(const m of nato.members){
+      declareWar(m, 'russia', 'NATO opposes the new Soviet bloc');
+    }
+  }
+}
+
+function restoreNazi(){
+  if(naziRestored) return;
+  naziRestored = true;
+  const cap = COUNTRIES.find(c=>c.id==='germany');
+  // 3 Blitz Airfields surrounding the capital — fast plane production.
+  spawnStructure('germany', 'blitzfactory', cap.capX - 44, cap.capY - 36);
+  spawnStructure('germany', 'blitzfactory', cap.capX + 44, cap.capY - 36);
+  spawnStructure('germany', 'blitzfactory', cap.capX,      cap.capY + 42);
+  flash('⚑ THE REICH IS RESTORED ⚑', 360);
+  // Germany is expelled from NATO so the bloc can openly oppose it without
+  // triggering the intra-alliance betrayal cascade against the attackers.
+  const nato = ALLIANCES.find(a=>a.id==='nato');
+  if(nato) nato.members = nato.members.filter(m=>m!=='germany');
+  // UK & France lead the war effort; the offensive-cascade pulls the rest
+  // of NATO in automatically since Germany is now an outsider.
+  declareWar('uk',     'germany', 'UK opposes the Reich');
+  declareWar('france', 'germany', 'France opposes the Reich');
+}
+
+function restoreQing(){
+  if(qingRestored) return;
+  qingRestored = true;
+  const cap = COUNTRIES.find(c=>c.id==='china');
+  // Bonus structure: a Vehicle Factory beside the capital.
+  spawnStructure('china', 'vfactory', cap.capX + 38, cap.capY + 30);
+  // Diplomatic realignment: leave the Eurasian Bloc, join NATO (USA's bloc).
+  const eurasian = ALLIANCES.find(a=>a.id==='eurasian');
+  if(eurasian) eurasian.members = eurasian.members.filter(m=>m!=='china');
+  const nato = ALLIANCES.find(a=>a.id==='nato');
+  if(nato && !nato.members.includes('china')) nato.members.push('china');
+  flash('☼ THE QING DYNASTY IS RESTORED — China joins NATO ☼', 360);
+}
+
+function restoreRisingSun(){
+  if(risingSunRestored) return;
+  risingSunRestored = true;
+  const cap = COUNTRIES.find(c=>c.id==='japan');
+  // 3 Aircraft Factories around the capital.
+  spawnStructure('japan', 'afactory', cap.capX - 44, cap.capY - 36);
+  spawnStructure('japan', 'afactory', cap.capX + 44, cap.capY - 36);
+  spawnStructure('japan', 'afactory', cap.capX,      cap.capY + 42);
+  flash('☀ THE RISING SUN ASCENDS ☀', 360);
+  // UK, France, USA declare war.  Their NATO bloc-mates and Japan's
+  // Pacific Pact bloc-mates pull in via the cascade in declareWar().
+  declareWar('uk',     'japan', 'UK opposes Imperial Japan');
+  declareWar('france', 'japan', 'France opposes Imperial Japan');
+  declareWar('usa',    'japan', 'USA opposes Imperial Japan');
+}
+
+function restoreMexicanEmpire(){
+  if(mexicanEmpireRestored) return;
+  mexicanEmpireRestored = true;
+  const cap = COUNTRIES.find(c=>c.id==='mexico');
+  // 5 camps fanned out around the capital.
+  for(let i=0;i<5;i++){
+    const a = -Math.PI/2 + i*(Math.PI*2/5);
+    spawnStructure('mexico', 'camp', cap.capX + Math.cos(a)*44, cap.capY + Math.sin(a)*44);
+  }
+  // 50 MG divisions — a sea of imperial conscripts spawning in concentric
+  // rings around the capital.  The whole world's about to come for them.
+  for(let i=0;i<50;i++){
+    const ring = Math.floor(i/10);          // 5 rings of 10 each
+    const r = 12 + ring*6;                  // 12, 18, 24, 30, 36
+    const a = (i % 10) * (Math.PI*2/10);
+    spawnDiv('mexico', 'mg', cap.capX + Math.cos(a)*r, cap.capY + Math.sin(a)*r);
+  }
+  flash('♛ THE MEXICAN EMPIRE IS PROCLAIMED — 50 imperial divisions rise! The world unites against you! ♛', 360);
+  // Every other country declares war.  Cascades pull all blocs in too.
+  for(const c of COUNTRIES){
+    if(c.id==='mexico') continue;
+    declareWar(c.id, 'mexico', 'opposes the Mexican Empire');
+  }
+}
+
+function restoreNorthKorea(){
+  if(northKoreaRestored) return;
+  northKoreaRestored = true;
+  const cap = COUNTRIES.find(c=>c.id==='southkorea');
+  // 2 nuclear silos flanking the capital.
+  spawnStructure('southkorea', 'nuke', cap.capX - 38, cap.capY - 30);
+  spawnStructure('southkorea', 'nuke', cap.capX + 38, cap.capY - 30);
+  flash('★ NORTH KOREA RISES — 2 nuclear silos ★', 360);
+  // Expel from Pacific Pact so Japan can openly attack without triggering
+  // the intra-alliance betrayal cascade against the attackers.
+  const pacific = ALLIANCES.find(a=>a.id==='pacific');
+  if(pacific) pacific.members = pacific.members.filter(m=>m!=='southkorea');
+  // Russia declares war first — Moscow opposes nuclear proliferation on
+  // principle.  Then China & Japan; their bloc-mates pile in via the
+  // offensive cascade — Australia (Pacific) joins Japan's war.
+  declareWar('russia', 'southkorea', 'opposes nuclear proliferation');
+  declareWar('china',  'southkorea', 'opposes the new North Korean regime');
+  declareWar('japan',  'southkorea', 'opposes the new North Korean regime');
 }
 
 // ── Simulation ────────────────────────────────────────────────────────────
 function step(){
+  // Prep phase — first 10 seconds of any game.  Income, factory/camp
+  // production, and reinforcement spawns all run normally, but units
+  // freeze in place and no combat / AI orders / diplomacy fire.  This
+  // gives the player a moment to plan before the world wakes up.
+  if(prepTimer > 0){
+    prepTimer--;
+    if(prepTimer === 0) flash('Prep phase ended — war can begin!', 200);
+  }
+  const inPrep = prepTimer > 0;
+
   // Income — every 60 ticks (~1s). Every surviving nation earns from its
   // owned territories and economic buildings; NPC AI spends that pool.
   incomeCounter++;
@@ -775,6 +2449,10 @@ function step(){
       for(const terr of COUNTRIES){
         const tst = countryState[terr.id];
         if(tst && tst.owner===c.id) goldRate += 1;
+      }
+      // Owned cities (including foreign ones we've captured) add +1 each.
+      for(let idx=0;idx<CITIES.length;idx++){
+        if(cityState[idx] && cityState[idx].owner === c.id) goldRate += 1;
       }
       for(const s of structures){
         if(s.owner!==c.id) continue;
@@ -790,7 +2468,7 @@ function step(){
     updateHotbar();
   }
   diplomacyCounter++;
-  if(diplomacyCounter >= 240){
+  if(!inPrep && diplomacyCounter >= 240){
     diplomacyCounter = 0;
     runDiplomacy();
   }
@@ -799,14 +2477,18 @@ function step(){
   // country's fuel, including NPC countries.
   for(const s of structures){
     const sd = STRUCTURES[s.type];
-    if(!(sd.mgRate || sd.tankRate || sd.planeRate || sd.aaRate || sd.blitzRate || sd.bomberRate || sd.artyRate)) continue;
+    if(!(sd.mgRate || sd.tankRate || sd.planeRate || sd.f22Rate || sd.chengduRate || sd.aaRate || sd.blitzRate || sd.bomberRate || sd.artyRate || sd.destroyerRate || sd.droneRate)) continue;
     s._mgT = (s._mgT||0)+1;
     s._tkT = (s._tkT||0)+1;
     s._plT = (s._plT||0)+1;
+    s._f22T = (s._f22T||0)+1;
+    s._cdT = (s._cdT||0)+1;
     s._aaT = (s._aaT||0)+1;
     s._bzT = (s._bzT||0)+1;
     s._bmT = (s._bmT||0)+1;
     s._arT = (s._arT||0)+1;
+    s._dsT = (s._dsT||0)+1;
+    s._drT = (s._drT||0)+1;
     if(sd.mgRate && s._mgT >= sd.mgRate){
       const cost = sd.mgFuel||0;
       if(spendResources(s.owner, 0, cost)){
@@ -827,6 +2509,20 @@ function step(){
         s._plT = 0; s.fireFlash = 16;
         spawnDiv(s.owner, 'plane', s.x + (Math.random()-.5)*16, s.y + 14);
       } else { s._plT = sd.planeRate; }
+    }
+    if(sd.f22Rate && s._f22T >= sd.f22Rate){
+      const cost = sd.f22Fuel||0;
+      if(spendResources(s.owner, 0, cost)){
+        s._f22T = 0; s.fireFlash = 18;
+        spawnDiv(s.owner, 'f22', s.x + (Math.random()-.5)*16, s.y + 14);
+      } else { s._f22T = sd.f22Rate; }
+    }
+    if(sd.chengduRate && s._cdT >= sd.chengduRate){
+      const cost = sd.chengduFuel||0;
+      if(spendResources(s.owner, 0, cost)){
+        s._cdT = 0; s.fireFlash = 18;
+        spawnDiv(s.owner, 'chengdu', s.x + (Math.random()-.5)*16, s.y + 14);
+      } else { s._cdT = sd.chengduRate; }
     }
     if(sd.aaRate && s._aaT >= sd.aaRate){
       const cost = sd.aaFuel||0;
@@ -856,12 +2552,35 @@ function step(){
         spawnDiv(s.owner, 'arty', s.x + (Math.random()-.5)*16, s.y + 14);
       } else { s._arT = sd.artyRate; }
     }
+    if(sd.destroyerRate && s._dsT >= sd.destroyerRate){
+      const cost = sd.destroyerFuel||0;
+      if(spendResources(s.owner, 0, cost)){
+        s._dsT = 0; s.fireFlash = 18;
+        // Spawn the destroyer in the nearest open ocean (shipyards are
+        // built inside territory; ships sail out the harbour mouth).
+        const sea = nearestOceanPoint(s.x, s.y);
+        spawnDiv(s.owner, 'destroyer', sea.x, sea.y);
+      } else { s._dsT = sd.destroyerRate; }
+    }
+    if(sd.droneRate && s._drT >= sd.droneRate){
+      const cost = sd.droneFuel||0;
+      if(spendResources(s.owner, 0, cost) && !(divisions.length >= MAX_DIVS_GLOBAL)){
+        s._drT = 0; s.fireFlash = 8;
+        spawnDiv(s.owner, 'drone', s.x + (Math.random()-.5)*14, s.y - 6);
+      } else { s._drT = sd.droneRate; }
+    }
   }
 
   // Reinforcements — every territory keeps spawning for whoever currently
   // owns it.  Each country has 3 independent spawners (mg / tank / plane)
   // whose intervals are derived from its military profile.  Fallen
   // territories produce more slowly (1.5×) for their captor.
+  // Pre-count total divisions per owner so the per-country cap below
+  // counts ALL their units globally, not just ones standing near home.
+  // This is what stops the world from snowballing to thousands.
+  const totalByOwner = {};
+  for(const d of divisions){ if(d.hp>0) totalByOwner[d.owner] = (totalByOwner[d.owner]||0) + 1; }
+  const globalSaturated = divisions.length >= MAX_DIVS_GLOBAL;
   for(const c of COUNTRIES){
     const st = countryState[c.id];
     if(!st) continue;
@@ -871,10 +2590,32 @@ function step(){
       const baseInterval = spawnInterval(c.id, type) * territorySlowdown;
       if(st.spawnTimers[type] >= baseInterval){
         st.spawnTimers[type] = 0;
-        const garrison = divisions.filter(d=>d.owner===st.owner && Math.hypot(d.x-c.capX,d.y-c.capY) < TERR_R*1.5).length;
-        if(garrison < MAX_DIVS_PER_COUNTRY){
+        if(globalSaturated) continue;
+        const owned = totalByOwner[st.owner] || 0;
+        if(owned < MAX_DIVS_PER_COUNTRY){
           spawnDiv(st.owner, type, c.capX+(Math.random()-.5)*30, c.capY+(Math.random()-.5)*30);
+          totalByOwner[st.owner] = owned + 1;
         }
+      }
+    }
+  }
+
+  // City reinforcements — every owned non-capital city also spawns an MG
+  // every ~12s for whoever currently owns it.  Respects the same global
+  // and per-country caps as capital reinforcements so the world doesn't
+  // snowball into thousands of units.
+  for(let idx=0;idx<CITIES.length;idx++){
+    const ci = CITIES[idx];
+    const cs = cityState[idx];
+    if(!cs) continue;
+    ci._spawnT = (ci._spawnT||0) + 1;
+    if(ci._spawnT >= 720){
+      ci._spawnT = 0;
+      if(globalSaturated) continue;
+      const owned = totalByOwner[cs.owner] || 0;
+      if(owned < MAX_DIVS_PER_COUNTRY + 4){  // cities give a small bonus over base cap
+        spawnDiv(cs.owner, 'mg', ci.x+(Math.random()-.5)*12, ci.y+(Math.random()-.5)*12);
+        totalByOwner[cs.owner] = owned + 1;
       }
     }
   }
@@ -882,7 +2623,7 @@ function step(){
   // Auto-fight: when toggled on, the player's divisions automatically
   // march on the nearest hostile capital. Manual click commands resume
   // when auto-fight is turned off.
-  if(autoFight){
+  if(autoFight && !inPrep){
     for(const d of divisions){
       if(d.owner!==playerCountry) continue;
       let best=null, bd=Infinity;
@@ -911,7 +2652,7 @@ function step(){
 
   // AI movement: NPC divisions march on the nearest country they are at war
   // with. If they have no wars, they stay near home and patrol.
-  for(const d of divisions){
+  if(!inPrep) for(const d of divisions){
     if(d.owner===playerCountry) continue;
     const myState = countryState[d.owner];
     if(!myState) continue;
@@ -925,9 +2666,13 @@ function step(){
       }
     }
     if(targetCountry){
+      // The AI is explicitly ordering an invasion — flag this unit as
+      // commanded so the border rule lets it cross.
       d.tx=targetCountry.capX; d.ty=targetCountry.capY;
+      d.commanded = true;
     } else {
-      // Neutral patrol: stay near own capital
+      // Neutral patrol: stay near own capital, border rule applies.
+      d.commanded = false;
       const home = COUNTRIES.find(c=>c.id===d.owner);
       if(home){
         const distHome = Math.hypot(d.x-home.capX, d.y-home.capY);
@@ -943,17 +2688,71 @@ function step(){
     }
   }
 
+  // Border enforcement — units (player AND NPC) cannot leave their owned
+  // territory unless explicitly commanded.  Naval units have the INVERSE
+  // rule: they cannot ENTER any territory; their orders clamp to the
+  // nearest open ocean point (commanded or not).  For the player,
+  // "commanded" means a click order; for NPCs it means the AI flagged them
+  // for an active invasion.  Once a commanded unit reaches its destination,
+  // the flag clears and the border rule kicks back in next tick.
+  for(const d of divisions){
+    const t = UNIT_TYPES[d.type];
+    if(t.naval){
+      // Always clamp naval target to ocean — even when commanded, ships
+      // can't drive onto land.  Coastal bombardment happens via range, not
+      // by parking on the capital.
+      if(pointInAnyTerritory(d.tx, d.ty, 2)){
+        const p = nearestOceanPoint(d.tx, d.ty);
+        d.tx = p.x; d.ty = p.y;
+      }
+      // Drop command flag on arrival (planes/ships drift after).
+      if(d.commanded && Math.hypot(d.x-d.tx, d.y-d.ty) < 4) d.commanded = false;
+      continue;
+    }
+    if(d.commanded){
+      if(Math.hypot(d.x-d.tx, d.y-d.ty) < 4){
+        d.commanded = false;
+      }
+      continue;
+    }
+    // Not commanded: clamp tx/ty to be inside owned territory.  If the unit
+    // is already outside (e.g. just captured a capital then auto-pushed
+    // toward another), retreat to the nearest owned border.
+    const targetIsHome = inOwnedTerritory({x:d.tx, y:d.ty, owner:d.owner});
+    if(!targetIsHome){
+      const p = nearestOwnedPoint(d);
+      d.tx = p.x; d.ty = p.y;
+    }
+  }
+
   // Combat & movement — NPCs only target enemies whose country is currently at
   // war with theirs. Player divisions may fire first; the first damage starts
   // the war with that nation.
   // Targets include both enemy divisions AND enemy structures (bunkers).
-  for(const d of divisions){
+  if(!inPrep) for(const d of divisions){
     const t = UNIT_TYPES[d.type];
+    // PLAYER NEUTRALITY: the player's units stay neutral until commanded,
+    // EXCEPT if they've been fired upon — `defensiveTimer` is set by
+    // applyDamage and lets them shoot back for 10 seconds after a hit.
+    if(d.owner === playerCountry && !d.commanded && !(d.defensiveTimer > 0)){
+      d.target = null;
+      if(d.fireFlash>0) d.fireFlash--;
+      continue;
+    }
+    if(d.defensiveTimer > 0) d.defensiveTimer--;
+    // "Stay home, stay neutral" — if THIS unit is sitting in its own
+    // home territory and isn't at war with anybody, treat it as neutral
+    // and don't auto-engage anything.  Useful only when not at war.
+    const dAtHome = inOwnHome(d);
     let target=null, td=Infinity;
     for(const e of divisions){
       if(e.owner===d.owner || e.hp<=0) continue;
-      if(t.airOnly && !UNIT_TYPES[e.type].air) continue;
+      const et = UNIT_TYPES[e.type];
+      if(t.airOnly && !et.air) continue;
+      if(et.highAlt && !t.airOnly && !t.air) continue;
       if(!canDamage(d.owner, e.owner)) continue;
+      // Neutrality: skip if both sides are home and not at war.
+      if(dAtHome && inOwnHome(e) && !areAtWar(d.owner, e.owner)) continue;
       const dist = Math.hypot(e.x-d.x, e.y-d.y);
       if(dist<td){td=dist; target=e}
     }
@@ -961,6 +2760,10 @@ function step(){
       for(const e of structures){
         if(e.owner===d.owner || e.hp<=0) continue;
         if(!canDamage(d.owner, e.owner)) continue;
+        // Same neutrality rule for structures
+        if(dAtHome && !areAtWar(d.owner, e.owner)
+           && Math.hypot(e.x - (COUNTRIES.find(c=>c.id===e.owner)?.capX||0),
+                         e.y - (COUNTRIES.find(c=>c.id===e.owner)?.capY||0)) < TERR_R) continue;
         const dist = Math.hypot(e.x-d.x, e.y-d.y);
         if(dist<td){td=dist; target=e}
       }
@@ -972,6 +2775,9 @@ function step(){
       if(d.cooldown<=0){
         d.cooldown = t.rate;
         d.fireFlash = 6;
+        // Sound: cannon-y types get a boom, MGs/planes get a chatter.
+        const heavy = (d.type==='tank' || d.type==='arty' || d.type==='bomber' || d.type==='destroyer' || d.type==='drone');
+        playSound(heavy ? 'cannon' : 'mg', d.owner===playerCountry ? 0.9 : 0.6);
         if(t.aoe) applyAreaDamage(d.owner, target.x, target.y, t.aoe, t.dmg);
         else applyDamage(target, t.dmg, d.owner);
       }
@@ -998,7 +2804,24 @@ function step(){
       if(target && s.cooldown<=0){
         s.cooldown = t.rate;
         s.fireFlash = 45;
+        playSound('rocket', 1.2); // nuke launch
         launchProjectile(s.owner, s.x, s.y, target.x, target.y, t.aoe, t.dmg, t.missileSpeed, '#bdf');
+      }
+      if(s.fireFlash>0) s.fireFlash--;
+      continue;
+    }
+    if(s.type==='v2silo'){
+      const target = findSiloTarget(s);
+      s.target = target;
+      s.cooldown--;
+      if(target && s.cooldown<=0){
+        s.cooldown = t.rate;
+        s.fireFlash = 40;
+        playSound('rocket', 1.0); // V-2 launch
+        // V-2 projectile — slow far-from-target, accelerates dramatically
+        // as it closes.  The {v2:true} flag tells the projectile loop to
+        // scale speed by distance-to-target.
+        launchProjectile(s.owner, s.x, s.y, target.x, target.y, t.aoe, t.dmg, t.missileSpeed, '#e88', {v2:true});
       }
       if(s.fireFlash>0) s.fireFlash--;
       continue;
@@ -1021,7 +2844,12 @@ function step(){
       if(s.cooldown<=0){
         s.cooldown = t.rate;
         s.fireFlash = 30;
-        applyDamage(target, t.dmg, s.owner);
+        // Sound: missile bunker = cannon-style boom; MG turret = chatter.
+        playSound(s.type==='mgturret' ? 'mg' : 'cannon', 0.8);
+        // AOE turrets (missile bunkers) splash damage at impact;
+        // single-shot turrets (MG turret) just hit the primary target.
+        if(t.aoe) applyAreaDamage(s.owner, target.x, target.y, t.aoe, t.dmg);
+        else applyDamage(target, t.dmg, s.owner);
       }
     }
     if(s.fireFlash>0) s.fireFlash--;
@@ -1030,12 +2858,20 @@ function step(){
   for(const p of projectiles){
     const dx = p.tx-p.x, dy = p.ty-p.y;
     const dist = Math.hypot(dx,dy);
-    if(dist <= p.speed){
+    // V-2: slow cruise, dramatic terminal acceleration.  Speed multiplier
+    // ramps from 1× at >120 px from target up to ~6× at impact.
+    let speed = p.speed;
+    if(p.v2){
+      const close = 120;
+      const factor = dist >= close ? 1 : 1 + (close-dist)/close * 5.5;
+      speed = p.speed * factor;
+    }
+    if(dist <= speed){
       p.x = p.tx; p.y = p.ty; p.done = true;
       applyAreaDamage(p.owner, p.tx, p.ty, p.aoe, p.dmg);
     } else {
-      p.x += dx/dist*p.speed;
-      p.y += dy/dist*p.speed;
+      p.x += dx/dist*speed;
+      p.y += dy/dist*speed;
       p.ang = Math.atan2(dy,dx);
     }
   }
@@ -1046,8 +2882,10 @@ function step(){
   divisions = divisions.filter(d=>d.hp>0);
   structures = structures.filter(s=>s.hp>0);
 
-  // Capital capture
-  for(const c of COUNTRIES){
+  // Capital capture — capital ownership flips, BUT the country only
+  // becomes "fallen" when every city it owns has also been captured.
+  // Until then it fights on from its remaining cities.
+  if(!inPrep) for(const c of COUNTRIES){
     const st = countryState[c.id];
     if(!st.alive) continue;
     let attackerOwner = null;
@@ -1057,15 +2895,23 @@ function step(){
       if(d.owner===c.id && dist<CAP_DEFEND_R) defenders++;
       else if(d.owner!==c.id && dist<CAP_TAKE_R) attackerOwner = d.owner;
     }
-    if(attackerOwner && defenders===0){
-      st.alive = false;
+    if(attackerOwner && defenders===0 && st.owner===c.id){
       st.owner = attackerOwner;
-      // Defeated nation's surviving divisions are scattered/destroyed
-      divisions = divisions.filter(d=>d.owner!==c.id);
-      // Defenses inside the fallen capital's territory go down too
+      // Defenses inside the captured capital territory fall
       structures = structures.filter(s=> !(s.owner===c.id && Math.hypot(s.x-c.capX, s.y-c.capY) < TERR_R*1.2));
       const conqName = COUNTRIES.find(x=>x.id===attackerOwner).name;
-      flash(c.capital + ' has fallen — ' + c.name + ' is now part of ' + conqName + '!');
+      // Check if any of this country's cities remain in its own hands
+      let anyCityLeft = false;
+      for(let idx=0;idx<CITIES.length;idx++){
+        if(CITIES[idx].country===c.id && cityState[idx]?.owner===c.id){ anyCityLeft=true; break; }
+      }
+      if(anyCityLeft){
+        flash(c.capital+' captured — '+c.name+' fights on from its remaining cities!', 280);
+      } else {
+        st.alive = false;
+        divisions = divisions.filter(d=>d.owner!==c.id);
+        flash(c.capital + ' has fallen — ' + c.name + ' is now part of ' + conqName + '!');
+      }
       if(attackerOwner===playerCountry){
         spawnDiv(playerCountry, 'mg', c.capX, c.capY);
         spawnDiv(playerCountry, 'mg', c.capX+12, c.capY+8);
@@ -1074,22 +2920,128 @@ function step(){
     }
   }
 
-  // Win/Lose
+  // City capture — for each non-capital city, count friendly vs hostile units
+  // standing inside its CITY_R radius.  If hostiles dominate, advance the
+  // capture progress for the leading attacker; else decay back toward 0.
+  // When progress hits CITY_CAPTURE_TIME the city flips to that owner.
+  if(!inPrep) for(let idx=0;idx<CITIES.length;idx++){
+    const ci = CITIES[idx];
+    const cs = cityState[idx];
+    // Tally divisions by owner inside the city radius.
+    const tally = {};
+    let myCount = 0;
+    for(const d of divisions){
+      if(d.hp<=0) continue;
+      if(Math.hypot(d.x-ci.x, d.y-ci.y) > CITY_R) continue;
+      if(d.owner === cs.owner){ myCount++; continue; }
+      // Only enemies (at war) can capture.
+      if(!areAtWar(cs.owner, d.owner) && d.owner !== playerCountry) continue;
+      tally[d.owner] = (tally[d.owner]||0) + 1;
+    }
+    // Pick the strongest attacker.
+    let topAttacker = null, topN = 0;
+    for(const k in tally){ if(tally[k] > topN){ topN = tally[k]; topAttacker = k; } }
+    if(topAttacker && topN > myCount){
+      if(cs.capturer !== topAttacker){ cs.capturer = topAttacker; cs.captureProgress = 0; }
+      cs.captureProgress += (topN - myCount);
+      if(cs.captureProgress >= CITY_CAPTURE_TIME){
+        // Flip city ownership.  Country is still alive (capital matters for that).
+        const oldOwner = cs.owner;
+        cs.owner = topAttacker;
+        cs.captureProgress = 0; cs.capturer = null;
+        for(const s of structures){
+          if(s.owner===oldOwner && Math.hypot(s.x-ci.x, s.y-ci.y) < CITY_REGION_R){
+            s.owner = topAttacker;
+            s.target = null;
+            s.cooldown = 0;
+          }
+        }
+        const ownerName = COUNTRIES.find(c=>c.id===topAttacker)?.name || topAttacker;
+        flash(ci.name + ' province has fallen to ' + ownerName + '!');
+        // If the player just captured a city, draw blood with that nation.
+        if(topAttacker === playerCountry && oldOwner !== playerCountry && !areAtWar(playerCountry, oldOwner)){
+          declareWar(playerCountry, oldOwner, 'city of '+ci.name+' fell');
+        }
+        // Recompute alive for both sides — losing the city may fully topple
+        // the original country, or gaining a city may revive a fallen one
+        // (only if oldOwner is the city's home country, which is the only
+        // way a country can lose its last territory).
+        recomputeAlive(ci.country);
+        recomputeAlive(oldOwner);
+      }
+    } else {
+      // No attacker dominant — decay progress.
+      cs.captureProgress = Math.max(0, cs.captureProgress - 2);
+      if(cs.captureProgress === 0) cs.capturer = null;
+    }
+  }
+
+  // Homeland-invasion → pact-break.  Any unit standing inside an allied
+  // country's or treaty-partner's capital territory is treated as an
+  // invasion.  Allies cascade via betrayal; treaties are torn up so the
+  // war can actually declare (treaty guard normally blocks it).
+  for(const d of divisions){
+    if(d.hp<=0) continue;
+    const dCs = countryState[d.owner];
+    const partners = new Set([
+      ...alliesOf(d.owner),
+      ...(dCs?.treatyWith ? Array.from(dCs.treatyWith) : []),
+    ]);
+    if(!partners.size) continue;
+    for(const aid of partners){
+      if(areAtWar(d.owner, aid)) continue;
+      const ac = COUNTRIES.find(x=>x.id===aid);
+      if(!ac) continue;
+      // Only count it as homeland invasion if the partner still holds
+      // their own capital.  Liberating territory you took from them
+      // doesn't break the pact.
+      if(countryState[aid] && countryState[aid].owner !== aid) continue;
+      if(Math.hypot(d.x-ac.capX, d.y-ac.capY) < TERR_R){
+        // If it's a treaty partner, tear up the treaty BEFORE declaring
+        // war (otherwise the treaty guard inside declareWar would block).
+        if(dCs?.treatyWith?.has(aid)){
+          dCs.treatyWith.delete(aid);
+          countryState[aid]?.treatyWith?.delete(d.owner);
+          flash('Treaty with '+ac.name+' broken — homeland invaded!', 300);
+        }
+        declareWar(d.owner, aid, 'homeland invasion');
+        break;
+      }
+    }
+  }
+
+  // Win/Lose.  Solo win = every territory you own.  Alliance win = every
+  // territory is held by some member of your bloc (you share the victory).
   const pSt = countryState[playerCountry];
   if(pSt && !pSt.alive){
     endGame(false);
   } else {
-    const allFallen = COUNTRIES.every(c=> c.id===playerCountry || (countryState[c.id] && countryState[c.id].owner===playerCountry) );
-    if(allFallen) endGame(true);
+    const soloWin = COUNTRIES.every(c=> c.id===playerCountry || (countryState[c.id] && countryState[c.id].owner===playerCountry));
+    const bloc = allianceOf(playerCountry);
+    const allianceWin = !!bloc && COUNTRIES.every(c=>{
+      const o = countryState[c.id]?.owner;
+      return o && bloc.members.includes(o);
+    });
+    if(soloWin)          endGame(true, 'solo');
+    else if(allianceWin) endGame(true, 'alliance');
   }
 }
 
-function endGame(victory){
+function endGame(victory, kind='solo'){
   gameOver = true;
   const el = document.getElementById('again');
   const t = document.getElementById('againText');
-  if(victory){t.innerHTML = '<span style="color:#4f8">★ VICTORY ★</span><br>The world is yours.'}
-  else {t.innerHTML = '<span style="color:#f55">DEFEATED</span><br>Your capital has fallen.'}
+  if(victory){
+    if(kind==='alliance'){
+      const bloc = allianceOf(playerCountry);
+      const blocName = bloc ? bloc.name : 'your bloc';
+      t.innerHTML = '<span style="color:#4f8">★ ALLIANCE VICTORY ★</span><br>'+blocName+' rules the world.';
+    } else {
+      t.innerHTML = '<span style="color:#4f8">★ VICTORY ★</span><br>The world is yours.';
+    }
+  } else {
+    t.innerHTML = '<span style="color:#f55">DEFEATED</span><br>Your capital has fallen.';
+  }
   el.style.display='block';
 }
 
@@ -1111,24 +3063,92 @@ function draw(){
   for(let x=gx0;x<vw1;x+=40){ctx.beginPath();ctx.moveTo(x,vh0);ctx.lineTo(x,vh1);ctx.stroke()}
   for(let y=gy0;y<vh1;y+=40){ctx.beginPath();ctx.moveTo(vw0,y);ctx.lineTo(vw1,y);ctx.stroke()}
 
+  // Sea waves — small light-cyan tildes on a 60-step grid, animated over
+  // time, drawn only at points outside any territory so coastlines read
+  // clearly.  Cheap and gives a real "ocean" feel.
+  const tphase = (performance.now ? performance.now()/600 : 0);
+  ctx.strokeStyle='rgba(120,180,220,0.35)';
+  ctx.lineWidth = 1/viewZoom;
+  const sx0 = Math.floor(vw0/60)*60, sy0 = Math.floor(vh0/60)*60;
+  for(let y=sy0; y<vh1; y+=60){
+    for(let x=sx0; x<vw1; x+=60){
+      // Deterministic wobble per cell so waves don't all sync.
+      const seed = (x*73856093 ^ y*19349663) & 0xffff;
+      const off = (seed/0xffff)*Math.PI*2;
+      const cx = x + 30 + Math.cos(tphase+off)*6;
+      const cy = y + 30 + Math.sin(tphase+off*1.3)*3;
+      if(pointInAnyTerritory(cx, cy, 4)) continue;
+      ctx.beginPath();
+      ctx.moveTo(cx-7, cy);
+      ctx.bezierCurveTo(cx-3, cy-3, cx+3, cy+3, cx+7, cy);
+      ctx.stroke();
+    }
+  }
+
   // territories
   for(const c of COUNTRIES){
     const st = countryState[c.id]; if(!st) continue;
-    const tint = FLAG_TINT[st.owner] || '#888';
+    const tint = FLAG_TINT[effectiveFlagId(st.owner)] || FLAG_TINT[st.owner] || '#888';
     const hostile = st.alive && c.id!==playerCountry && areAtWar(playerCountry, c.id);
+    // Build the country path.  Preference order:
+    //   1. REAL_POLYS — real geography from Natural Earth (loaded async)
+    //   2. SHAPES     — hand-tuned normalized polygons (fallback)
+    //   3. circle     — last-resort fallback
+    // For the real polygons we project lon/lat through the same equirectangular
+    // math, then translate the whole shape so its area-weighted centroid sits
+    // exactly on the country's nudged capital.  That keeps the capital marker
+    // and gameplay-circle aligned with the visible landmass.
     ctx.fillStyle = tint+(st.alive?'40':'25');
-    ctx.beginPath(); ctx.arc(c.capX,c.capY,TERR_R,0,Math.PI*2); ctx.fill();
+    const realRings = REAL_POLYS[c.id];
+    if(realRings){
+      // Draw at TRUE projected positions — no centroid translation.
+      // Real countries don't overlap; they border each other.
+      ctx.beginPath();
+      for(const ring of realRings){
+        for(let i=0;i<ring.length;i++){
+          const [px,py] = projectLonLat(ring[i][0], ring[i][1]);
+          if(i===0) ctx.moveTo(px,py); else ctx.lineTo(px,py);
+        }
+        ctx.closePath();
+      }
+      ctx.fill('evenodd');
+    } else {
+      const shape = SHAPES[c.id];
+      const sX = TERR_R * (c.vSx||1) * 0.95;
+      const sY = TERR_R * (c.vSy||1) * 0.95;
+      ctx.beginPath();
+      if(shape){
+        for(let i=0;i<shape.length;i++){
+          const px = c.capX + shape[i][0]*sX;
+          const py = c.capY + shape[i][1]*sY;
+          if(i===0) ctx.moveTo(px,py); else ctx.lineTo(px,py);
+        }
+        ctx.closePath();
+      } else {
+        ctx.arc(c.capX, c.capY, TERR_R, 0, Math.PI*2);
+      }
+      ctx.fill();
+    }
+    // Borderline — solid for owned/hostile, tinted for neutral.
     if(hostile){
-      ctx.strokeStyle = '#f55'; ctx.lineWidth = 3;
-    } else if(c.id===playerCountry){
+      ctx.strokeStyle = '#f55'; ctx.lineWidth = 2.5;
+    } else if(st.owner===playerCountry){
       ctx.strokeStyle = '#4f8'; ctx.lineWidth = 3;
     } else if(st.alive){
-      ctx.strokeStyle = '#888'; ctx.lineWidth = 1.5;
-      ctx.setLineDash([4,4]);
+      ctx.strokeStyle = tint; ctx.lineWidth = 1.8;
     } else {
       ctx.strokeStyle = tint; ctx.lineWidth = 1.5;
     }
     ctx.stroke();
+    // Faint outer halo around the player's borders so the "frontier" is
+    // unmistakable even with the irregular outline.
+    if(st.owner===playerCountry){
+      ctx.save();
+      ctx.strokeStyle = 'rgba(80,255,140,0.30)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(c.capX, c.capY, TERR_R+4, 0, Math.PI*2); ctx.stroke();
+      ctx.restore();
+    }
     ctx.setLineDash([]);
 
     // capital star
@@ -1150,6 +3170,50 @@ function draw(){
     if(!st.alive){ctx.fillStyle='#f55'; ctx.font='bold 10px monospace'; ctx.fillText('FALLEN', c.capX, c.capY-TERR_R-6)}
   }
 
+  // City-linked provinces.  These are the parts that change hands when a
+  // city falls; the real country outlines stay underneath as geography.
+  for(let idx=0;idx<CITIES.length;idx++){
+    const ci = CITIES[idx];
+    const cs = cityState[idx];
+    if(!cs) continue;
+    const tint = FLAG_TINT[effectiveFlagId(cs.owner)] || FLAG_TINT[cs.owner] || '#888';
+    drawRegionBlob(ci.x, ci.y, CITY_REGION_R, tint, ci.country+':'+ci.name, cs.owner===playerCountry, true);
+  }
+
+  // City markers — small dots with ownership tint and capture-progress ring
+  for(let idx=0;idx<CITIES.length;idx++){
+    const ci = CITIES[idx];
+    const cs = cityState[idx];
+    if(!cs) continue;
+    const tint = FLAG_TINT[effectiveFlagId(cs.owner)] || FLAG_TINT[cs.owner] || '#888';
+    // owned-territory tint disc
+    ctx.fillStyle = tint+'30';
+    ctx.beginPath(); ctx.arc(ci.x, ci.y, CITY_R, 0, Math.PI*2); ctx.fill();
+    // dashed border in the owner's color
+    ctx.strokeStyle = (cs.owner===playerCountry) ? '#4f8' : tint;
+    ctx.lineWidth = (cs.owner===playerCountry) ? 1.5 : 1.0;
+    ctx.setLineDash([3,3]);
+    ctx.beginPath(); ctx.arc(ci.x, ci.y, CITY_R, 0, Math.PI*2); ctx.stroke();
+    ctx.setLineDash([]);
+    // city dot
+    ctx.fillStyle = tint;
+    ctx.beginPath(); ctx.arc(ci.x, ci.y, 3.5, 0, Math.PI*2); ctx.fill();
+    ctx.strokeStyle='#000'; ctx.lineWidth=0.7; ctx.stroke();
+    // capture-progress arc — bright orange filling around the dot
+    if(cs.captureProgress > 0 && cs.capturer){
+      const captTint = FLAG_TINT[effectiveFlagId(cs.capturer)] || '#fa6';
+      ctx.strokeStyle = captTint;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(ci.x, ci.y, 6, -Math.PI/2, -Math.PI/2 + (cs.captureProgress/CITY_CAPTURE_TIME)*Math.PI*2);
+      ctx.stroke();
+    }
+    // city label
+    ctx.fillStyle = '#bcd';
+    ctx.font='9px monospace'; ctx.textAlign='center';
+    ctx.fillText(ci.name, ci.x, ci.y - 8);
+  }
+
   // structures — drawn before divisions so units appear on top
   for(const s of structures){
     const t = STRUCTURES[s.type];
@@ -1164,7 +3228,88 @@ function draw(){
     ctx.fillStyle='rgba(0,0,0,.45)';
     ctx.beginPath(); ctx.ellipse(s.x, s.y+r*.55, r*1.15, r*.45, 0, 0, Math.PI*2); ctx.fill();
 
-    if(s.type==='missile'){
+    if(s.type==='mgturret'){
+      // concrete pad
+      ctx.fillStyle='#4a4a4a';
+      ctx.fillRect(s.x-r*.85, s.y-r*.35, r*1.7, r*.85);
+      ctx.strokeStyle='#000'; ctx.lineWidth=1.2;
+      ctx.strokeRect(s.x-r*.85, s.y-r*.35, r*1.7, r*.85);
+      // sandbag ring
+      ctx.fillStyle='#8a7548';
+      for(let i=-2;i<=2;i++){
+        ctx.beginPath(); ctx.arc(s.x+i*r*.30, s.y+r*.45, r*.18, 0, Math.PI*2); ctx.fill();
+      }
+      ctx.strokeStyle='#000'; ctx.lineWidth=0.6;
+      for(let i=-2;i<=2;i++){
+        ctx.beginPath(); ctx.arc(s.x+i*r*.30, s.y+r*.45, r*.18, 0, Math.PI*2); ctx.stroke();
+      }
+      // turret base
+      ctx.fillStyle='#222';
+      ctx.beginPath(); ctx.arc(s.x, s.y-r*.10, r*.30, 0, Math.PI*2); ctx.fill();
+      ctx.strokeStyle='#000'; ctx.lineWidth=0.8; ctx.stroke();
+      // gun barrel — rotates toward target if any
+      const ang = s.target ? Math.atan2(s.target.y-s.y, s.target.x-s.x) : 0;
+      ctx.save(); ctx.translate(s.x, s.y-r*.10); ctx.rotate(ang);
+      ctx.fillStyle='#111';
+      ctx.fillRect(0, -r*.10, r*1.0, r*.20);
+      ctx.fillStyle='#666';
+      ctx.fillRect(r*0.85, -r*.13, r*.20, r*.26);
+      ctx.restore();
+      // muzzle flash when firing
+      if(s.fireFlash>0){
+        const a = Math.min(1, s.fireFlash/8);
+        const fx = s.x + Math.cos(ang)*r*1.05;
+        const fy = s.y-r*.10 + Math.sin(ang)*r*1.05;
+        ctx.fillStyle='rgba(255,220,80,'+a+')';
+        ctx.beginPath(); ctx.arc(fx, fy, r*.18, 0, Math.PI*2); ctx.fill();
+      }
+    } else if(s.type==='v2silo'){
+      // launch platform: dark concrete pad
+      ctx.fillStyle='#3a3a3a';
+      ctx.fillRect(s.x-r, s.y-r*.30, r*2, r*.90);
+      ctx.strokeStyle='#000'; ctx.lineWidth=1.4;
+      ctx.strokeRect(s.x-r, s.y-r*.30, r*2, r*.90);
+      // V-2 rocket standing on the pad — only visible if not currently launching
+      const launching = s.fireFlash > 30;
+      if(!launching){
+        // rocket body
+        ctx.fillStyle='#d8d8c8';
+        ctx.fillRect(s.x-r*.18, s.y-r*1.4, r*.36, r*1.15);
+        ctx.strokeStyle='#000'; ctx.lineWidth=1; ctx.strokeRect(s.x-r*.18, s.y-r*1.4, r*.36, r*1.15);
+        // black/white checker pattern (V-2 signature)
+        ctx.fillStyle='#222';
+        ctx.fillRect(s.x-r*.18, s.y-r*1.2, r*.18, r*.20);
+        ctx.fillRect(s.x, s.y-r*1.0, r*.18, r*.20);
+        // nose cone
+        ctx.fillStyle='#d8d8c8';
+        ctx.beginPath();
+        ctx.moveTo(s.x-r*.18, s.y-r*1.4);
+        ctx.lineTo(s.x, s.y-r*1.7);
+        ctx.lineTo(s.x+r*.18, s.y-r*1.4);
+        ctx.closePath(); ctx.fill();
+        ctx.strokeStyle='#000'; ctx.stroke();
+        // fins
+        ctx.fillStyle='#888';
+        ctx.beginPath();
+        ctx.moveTo(s.x-r*.18, s.y-r*.40); ctx.lineTo(s.x-r*.35, s.y-r*.25);
+        ctx.lineTo(s.x-r*.18, s.y-r*.25); ctx.closePath(); ctx.fill();
+        ctx.beginPath();
+        ctx.moveTo(s.x+r*.18, s.y-r*.40); ctx.lineTo(s.x+r*.35, s.y-r*.25);
+        ctx.lineTo(s.x+r*.18, s.y-r*.25); ctx.closePath(); ctx.fill();
+      } else {
+        // smoke plume during launch
+        ctx.fillStyle='rgba(220,220,220,'+(s.fireFlash/40)+')';
+        for(let i=0;i<5;i++){
+          const fx = s.x + (Math.random()-.5)*r*0.8;
+          const fy = s.y - r*0.2 + Math.random()*r*0.4;
+          ctx.beginPath(); ctx.arc(fx, fy, r*0.18, 0, Math.PI*2); ctx.fill();
+        }
+      }
+      // warning lights / blinkers on the pad
+      ctx.fillStyle = (s.fireFlash>0) ? '#ffeb55' : '#aa3030';
+      ctx.beginPath(); ctx.arc(s.x-r*0.80, s.y+r*0.35, r*0.10, 0, Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc(s.x+r*0.80, s.y+r*0.35, r*0.10, 0, Math.PI*2); ctx.fill();
+    } else if(s.type==='missile'){
       // concrete pad
       ctx.fillStyle='#555';
       ctx.fillRect(s.x-r, s.y-r*.55, r*2, r*1.15);
@@ -1310,10 +3455,10 @@ function draw(){
         ctx.fillStyle='rgba(255,220,80,'+(s.fireFlash/16)+')';
         ctx.beginPath(); ctx.arc(s.x, s.y+r*.7, r*.5, 0, Math.PI*2); ctx.fill();
       }
-    } else if(s.type==='afactory'){
+    } else if(s.type==='afactory' || s.type==='f22factory' || s.type==='chengdufactory'){
       // aircraft factory — wide arched hangar with control tower + plane silhouette
       // hangar arch
-      ctx.fillStyle='#566a78';
+      ctx.fillStyle=s.type==='f22factory'?'#4f657d':s.type==='chengdufactory'?'#77543a':'#566a78';
       ctx.beginPath();
       ctx.moveTo(s.x-r, s.y+r*.7);
       ctx.lineTo(s.x-r, s.y-r*.1);
@@ -1333,7 +3478,7 @@ function draw(){
       ctx.fillStyle='#1a2530';
       ctx.fillRect(s.x-r*.45, s.y+r*.25, r*.9, r*.45);
       // plane silhouette in doorway
-      ctx.fillStyle='#cfd8e0';
+      ctx.fillStyle=s.type==='f22factory'?'#9fbbe0':s.type==='chengdufactory'?'#f0b070':'#cfd8e0';
       ctx.beginPath();
       ctx.moveTo(s.x-r*.35, s.y+r*.5);
       ctx.lineTo(s.x+r*.40, s.y+r*.45);
@@ -1423,6 +3568,80 @@ function draw(){
       if(s.fireFlash>0){
         ctx.fillStyle='rgba(255,190,70,'+(s.fireFlash/18)+')';
         ctx.beginPath(); ctx.arc(s.x+r*.65, s.y-r*.5, r*.35, 0, Math.PI*2); ctx.fill();
+      }
+    } else if(s.type==='dronebase'){
+      // Drone Base — squat concrete pad with a central launch tube
+      // surrounded by 3 small drone perches.  A blinking blue antenna
+      // pulses while it's working.
+      ctx.fillStyle='#3a3a44';
+      ctx.fillRect(s.x-r*.95, s.y-r*0.10, r*1.9, r*0.85);
+      ctx.strokeStyle='#000'; ctx.lineWidth=1.2;
+      ctx.strokeRect(s.x-r*.95, s.y-r*0.10, r*1.9, r*0.85);
+      // central launch hatch
+      ctx.fillStyle='#1c1c22';
+      ctx.beginPath(); ctx.arc(s.x, s.y+r*0.30, r*0.32, 0, Math.PI*2); ctx.fill();
+      ctx.strokeStyle='#666'; ctx.lineWidth=0.8;
+      ctx.beginPath(); ctx.arc(s.x, s.y+r*0.30, r*0.32, 0, Math.PI*2); ctx.stroke();
+      // 3 perches around the pad
+      ctx.fillStyle='#5a6677';
+      for(let i=0;i<3;i++){
+        const px = s.x + (i-1)*r*0.62, py = s.y - r*0.10;
+        ctx.fillRect(px-r*0.10, py-r*0.18, r*0.20, r*0.18);
+        // small drone silhouette on the perch
+        ctx.fillStyle='#9af';
+        ctx.beginPath(); ctx.arc(px, py-r*0.27, r*0.10, 0, Math.PI*2); ctx.fill();
+        ctx.fillStyle='#5a6677';
+      }
+      // antenna mast
+      ctx.fillStyle='#888';
+      ctx.fillRect(s.x+r*0.78, s.y-r*0.55, r*0.08, r*0.55);
+      ctx.fillStyle = (s.fireFlash>0) ? '#7ef' : '#36a';
+      ctx.beginPath(); ctx.arc(s.x+r*0.82, s.y-r*0.58, r*0.10, 0, Math.PI*2); ctx.fill();
+      // launch flash
+      if(s.fireFlash>0){
+        ctx.fillStyle='rgba(120,200,255,'+(s.fireFlash/8)+')';
+        ctx.beginPath(); ctx.arc(s.x, s.y+r*0.10, r*0.45, 0, Math.PI*2); ctx.fill();
+      }
+    } else if(s.type==='shipyard'){
+      // shipyard: dry-dock structure — angled wooden gantry with a small
+      // ship hull on the slipway and a crane.
+      ctx.fillStyle='#5a3a22';
+      // dock / slipway tilted toward the water
+      ctx.beginPath();
+      ctx.moveTo(s.x-r, s.y+r*0.7);
+      ctx.lineTo(s.x-r, s.y-r*0.2);
+      ctx.lineTo(s.x+r*0.6, s.y-r*0.4);
+      ctx.lineTo(s.x+r*0.95, s.y+r*0.7);
+      ctx.closePath(); ctx.fill();
+      ctx.strokeStyle='#000'; ctx.lineWidth=0.9; ctx.stroke();
+      // ship hull on the slipway
+      ctx.fillStyle='#3d4a5e';
+      ctx.beginPath();
+      ctx.moveTo(s.x-r*0.7, s.y+r*0.20);
+      ctx.lineTo(s.x+r*0.30, s.y+r*0.05);
+      ctx.lineTo(s.x+r*0.55, s.y+r*0.20);
+      ctx.lineTo(s.x+r*0.30, s.y+r*0.35);
+      ctx.lineTo(s.x-r*0.7, s.y+r*0.50);
+      ctx.closePath(); ctx.fill();
+      ctx.strokeStyle='#000'; ctx.lineWidth=0.7; ctx.stroke();
+      // crane mast
+      ctx.fillStyle='#aaa';
+      ctx.fillRect(s.x-r*0.85, s.y-r*1.05, r*0.10, r*1.3);
+      // crane arm + cable
+      ctx.strokeStyle='#aaa'; ctx.lineWidth=1.2;
+      ctx.beginPath();
+      ctx.moveTo(s.x-r*0.80, s.y-r*1.05);
+      ctx.lineTo(s.x+r*0.10, s.y-r*0.85);
+      ctx.stroke();
+      ctx.strokeStyle='#000'; ctx.lineWidth=0.5;
+      ctx.beginPath();
+      ctx.moveTo(s.x+r*0.05, s.y-r*0.85);
+      ctx.lineTo(s.x+r*0.05, s.y-r*0.30);
+      ctx.stroke();
+      // production flash
+      if(s.fireFlash>0){
+        ctx.fillStyle='rgba(120,180,220,'+(s.fireFlash/18)+')';
+        ctx.beginPath(); ctx.arc(s.x+r*0.4, s.y+r*0.6, r*0.6, 0, Math.PI*2); ctx.fill();
       }
     } else if(s.type==='nuke'){
       // nuclear silo — armored hatch with a missile rising during launch
@@ -1550,14 +3769,14 @@ function draw(){
       // belt-fed MG: thick barrel + grey muzzle + bipod V
       ctx.fillStyle='#000'; ctx.fillRect(-ballR*.25, -ballR*.16, ballR*1.85, ballR*.32);
       ctx.fillStyle='#444'; ctx.fillRect(ballR*1.6, -ballR*.06, ballR*.30, ballR*.12);
-      ctx.strokeStyle='#000'; ctx.lineWidth=1.4;
+      ctx.strokeStyle='#000'; ctx.lineWidth=0.7;
       ctx.beginPath(); ctx.moveTo(ballR*.6, ballR*.05); ctx.lineTo(ballR*.4, ballR*.6); ctx.stroke();
       ctx.beginPath(); ctx.moveTo(ballR*1.0, ballR*.05); ctx.lineTo(ballR*1.2, ballR*.6); ctx.stroke();
     } else if(d.type==='tank'){
       // tank: hull + turret box + cannon barrel + muzzle brake
       ctx.fillStyle='#3a3a3a';
       ctx.fillRect(-ballR*.95,-ballR*.7, ballR*1.9, ballR*1.4); // hull
-      ctx.strokeStyle='#000'; ctx.lineWidth=1.6;
+      ctx.strokeStyle='#000'; ctx.lineWidth=0.8;
       ctx.strokeRect(-ballR*.95,-ballR*.7, ballR*1.9, ballR*1.4);
       // tracks (top/bottom dark bands)
       ctx.fillStyle='#1a1a1a';
@@ -1570,21 +3789,21 @@ function draw(){
       // cannon barrel
       ctx.fillStyle='#000'; ctx.fillRect(0,-ballR*.16, ballR*1.85, ballR*.32);
       ctx.fillStyle='#555'; ctx.fillRect(ballR*1.7, -ballR*.22, ballR*.28, ballR*.44);
-    } else if(d.type==='plane'){
-      // plane: main wing perpendicular + slim fuselage + tail + cockpit + propeller
-      ctx.fillStyle='#2a2a2a';
+    } else if(d.type==='plane' || d.type==='f22' || d.type==='chengdu'){
+      // fighter aircraft: basic prop plane plus advanced F-22 / Chengdu variants
+      ctx.fillStyle=d.type==='f22'?'#25364a':d.type==='chengdu'?'#5b3927':'#2a2a2a';
       ctx.fillRect(-ballR*.20, -ballR*1.6, ballR*0.40, ballR*3.2); // main wing
-      ctx.fillStyle='#3a3a3a';
+      ctx.fillStyle=d.type==='f22'?'#6f88a8':d.type==='chengdu'?'#c9793a':'#3a3a3a';
       ctx.fillRect(-ballR*1.2, -ballR*.28, ballR*2.5, ballR*0.56);  // fuselage
-      ctx.strokeStyle='#000'; ctx.lineWidth=1.2;
+      ctx.strokeStyle='#000'; ctx.lineWidth=0.6;
       ctx.strokeRect(-ballR*1.2, -ballR*.28, ballR*2.5, ballR*0.56);
-      ctx.fillStyle='#2a2a2a';
+      ctx.fillStyle=d.type==='f22'?'#25364a':d.type==='chengdu'?'#5b3927':'#2a2a2a';
       ctx.fillRect(-ballR*1.05, -ballR*0.8, ballR*0.45, ballR*1.6);  // tail wing
       // cockpit
       ctx.fillStyle='#9cf';
       ctx.fillRect(ballR*0.05, -ballR*.18, ballR*0.55, ballR*.36);
       // propeller
-      ctx.strokeStyle='#000'; ctx.lineWidth=2;
+      ctx.strokeStyle='#000'; ctx.lineWidth=1;
       ctx.beginPath(); ctx.moveTo(ballR*1.3, -ballR*0.7); ctx.lineTo(ballR*1.3, ballR*0.7); ctx.stroke();
     } else if(d.type==='blitz'){
       // blitzkrieg plane: tiny, sharp, and very fast
@@ -1595,7 +3814,7 @@ function draw(){
       ctx.lineTo(-ballR*.55,0);
       ctx.lineTo(-ballR*.9,ballR*.45);
       ctx.closePath(); ctx.fill();
-      ctx.strokeStyle='#000'; ctx.lineWidth=1.1; ctx.stroke();
+      ctx.strokeStyle='#000'; ctx.lineWidth=0.6; ctx.stroke();
       ctx.fillStyle='#9df';
       ctx.beginPath();
       ctx.moveTo(-ballR*.05,-ballR*.2);
@@ -1609,12 +3828,12 @@ function draw(){
       // mobile anti-air defense: radar dish and launcher
       ctx.fillStyle='#2f554a';
       ctx.fillRect(-ballR*1.0,-ballR*.55, ballR*1.8, ballR*1.1);
-      ctx.strokeStyle='#000'; ctx.lineWidth=1.4;
+      ctx.strokeStyle='#000'; ctx.lineWidth=0.7;
       ctx.strokeRect(-ballR*1.0,-ballR*.55, ballR*1.8, ballR*1.1);
       ctx.fillStyle='#111';
       ctx.beginPath(); ctx.arc(-ballR*.6, ballR*.65, ballR*.25, 0, Math.PI*2); ctx.fill();
       ctx.beginPath(); ctx.arc(ballR*.45, ballR*.65, ballR*.25, 0, Math.PI*2); ctx.fill();
-      ctx.strokeStyle='#9ef'; ctx.lineWidth=1.2;
+      ctx.strokeStyle='#9ef'; ctx.lineWidth=0.6;
       ctx.beginPath(); ctx.arc(-ballR*.35, -ballR*.55, ballR*.45, Math.PI*.15, Math.PI*1.85); ctx.stroke();
       ctx.strokeStyle='#111'; ctx.lineWidth=ballR*.22;
       ctx.beginPath(); ctx.moveTo(0, -ballR*.1); ctx.lineTo(ballR*1.45, -ballR*.85); ctx.stroke();
@@ -1627,7 +3846,7 @@ function draw(){
       ctx.lineTo(-ballR*1.55,0);
       ctx.lineTo(-ballR*1.35,ballR*.38);
       ctx.closePath(); ctx.fill();
-      ctx.strokeStyle='#000'; ctx.lineWidth=1.2; ctx.stroke();
+      ctx.strokeStyle='#000'; ctx.lineWidth=0.6; ctx.stroke();
       ctx.fillStyle='#56687a';
       ctx.beginPath();
       ctx.moveTo(-ballR*.15,-ballR*.25);
@@ -1639,11 +3858,67 @@ function draw(){
       ctx.closePath(); ctx.fill(); ctx.stroke();
       ctx.fillStyle='#9cf';
       ctx.fillRect(ballR*.7, -ballR*.18, ballR*.45, ballR*.36);
+    } else if(d.type==='destroyer'){
+      // destroyer: long grey hull, two gun turrets, a bridge, and a wake
+      ctx.fillStyle='#3d4a5e';
+      ctx.beginPath();
+      ctx.moveTo(-ballR*1.5, -ballR*0.55);
+      ctx.lineTo( ballR*1.7, -ballR*0.40);
+      ctx.lineTo( ballR*1.95, 0);
+      ctx.lineTo( ballR*1.7,  ballR*0.40);
+      ctx.lineTo(-ballR*1.5,  ballR*0.55);
+      ctx.closePath(); ctx.fill();
+      ctx.strokeStyle='#000'; ctx.lineWidth=0.7; ctx.stroke();
+      // bridge superstructure
+      ctx.fillStyle='#5a6a7c';
+      ctx.fillRect(-ballR*0.35, -ballR*0.4, ballR*0.7, ballR*0.8);
+      ctx.strokeRect(-ballR*0.35, -ballR*0.4, ballR*0.7, ballR*0.8);
+      ctx.fillStyle='#8a9aab';
+      ctx.fillRect(-ballR*0.10, -ballR*0.25, ballR*0.20, ballR*0.50);
+      // gun turrets
+      ctx.fillStyle='#2a313b';
+      ctx.beginPath(); ctx.arc(-ballR*0.95, 0, ballR*0.22, 0, Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc( ballR*0.95, 0, ballR*0.22, 0, Math.PI*2); ctx.fill();
+      ctx.fillStyle='#000';
+      ctx.fillRect(-ballR*1.30, -ballR*0.05, ballR*0.50, ballR*0.10);
+      ctx.fillRect( ballR*0.95, -ballR*0.05, ballR*0.55, ballR*0.10);
+      // wake (when moving)
+      const moving = Math.hypot(d.tx-d.x, d.ty-d.y) > 4;
+      if(moving){
+        ctx.strokeStyle='rgba(220,235,255,0.55)';
+        ctx.lineWidth = 0.8;
+        ctx.beginPath();
+        ctx.moveTo(-ballR*1.6, -ballR*0.30);
+        ctx.lineTo(-ballR*2.6, -ballR*0.65);
+        ctx.moveTo(-ballR*1.6,  ballR*0.30);
+        ctx.lineTo(-ballR*2.6,  ballR*0.65);
+        ctx.stroke();
+      }
+    } else if(d.type==='drone'){
+      // Hunter drone — small X-shaped quadcopter silhouette w/ 4 spinning rotors
+      ctx.fillStyle='#2a3a4a';
+      // central body
+      ctx.beginPath(); ctx.arc(0, 0, ballR*0.55, 0, Math.PI*2); ctx.fill();
+      ctx.strokeStyle='#000'; ctx.lineWidth=0.6; ctx.stroke();
+      // X-arms
+      ctx.strokeStyle='#3a4a5a'; ctx.lineWidth=Math.max(1, ballR*0.18);
+      ctx.beginPath();
+      ctx.moveTo(-ballR*0.9, -ballR*0.9); ctx.lineTo(ballR*0.9, ballR*0.9);
+      ctx.moveTo(-ballR*0.9, ballR*0.9); ctx.lineTo(ballR*0.9, -ballR*0.9);
+      ctx.stroke();
+      // rotors (faint disc at each arm tip)
+      ctx.fillStyle='rgba(150,170,200,0.55)';
+      for(const [rx,ry] of [[-0.9,-0.9],[0.9,-0.9],[-0.9,0.9],[0.9,0.9]]){
+        ctx.beginPath(); ctx.arc(ballR*rx, ballR*ry, ballR*0.35, 0, Math.PI*2); ctx.fill();
+      }
+      // red sensor / camera dot underneath
+      ctx.fillStyle='#e44';
+      ctx.beginPath(); ctx.arc(0, ballR*0.25, ballR*0.18, 0, Math.PI*2); ctx.fill();
     } else if(d.type==='arty'){
       // artillery truck: chassis, wheels, angled rocket tube
       ctx.fillStyle='#4b4636';
       ctx.fillRect(-ballR*1.1,-ballR*.55, ballR*2.0, ballR*1.1);
-      ctx.strokeStyle='#000'; ctx.lineWidth=1.5;
+      ctx.strokeStyle='#000'; ctx.lineWidth=0.75;
       ctx.strokeRect(-ballR*1.1,-ballR*.55, ballR*2.0, ballR*1.1);
       ctx.fillStyle='#1c1c1c';
       ctx.beginPath(); ctx.arc(-ballR*.65, ballR*.65, ballR*.28, 0, Math.PI*2); ctx.fill();
@@ -1694,13 +3969,7 @@ function draw(){
     const item = BUILD_ITEMS.find(i=>i.id===selectedBuild);
     let valid = canAfford(item);
     if(valid){
-      let inOwn = false;
-      for(const c of COUNTRIES){
-        const st = countryState[c.id];
-        if(!st || st.owner!==playerCountry) continue;
-        if(Math.hypot(mouseX-c.capX, mouseY-c.capY) < TERR_R*1.2){inOwn=true; break}
-      }
-      valid = inOwn;
+      valid = ownsTerritoryAt(playerCountry, mouseX, mouseY, 1.2);
     }
     ctx.strokeStyle = valid ? '#4f8' : '#f55';
     ctx.lineWidth = 2;
@@ -1713,18 +3982,35 @@ function draw(){
   // End view transform — HUD lives outside the zoom.
   ctx.restore();
 
-  // messages
-  ctx.font='14px monospace'; ctx.textAlign='center';
-  let y = 36;
-  for(const m of messages){
-    ctx.fillStyle='rgba(0,0,0,.78)';
-    const w = ctx.measureText(m.text).width + 24;
-    ctx.fillRect(cv.width/2 - w/2, y-14, w, 22);
-    ctx.fillStyle='#ffe14a';
-    ctx.fillText(m.text, cv.width/2, y);
-    y += 26;
-    m.t--;
+  // Prep-phase banner — big readable countdown across the top of the map
+  if(prepTimer > 0){
+    const secs = Math.ceil(prepTimer / 60);
+    ctx.font = 'bold 22px monospace'; ctx.textAlign = 'center';
+    const text = 'PREP PHASE — ' + secs + 's';
+    const w = ctx.measureText(text).width + 40;
+    ctx.fillStyle = 'rgba(0,0,0,0.78)';
+    ctx.fillRect(cv.width/2 - w/2, 6, w, 36);
+    ctx.fillStyle = '#9bd';
+    ctx.fillText(text, cv.width/2, 32);
   }
+
+  // messages — bottom-right corner above the hotbar, smaller, last 6 only.
+  // Older messages still count down their timers so the queue clears.
+  ctx.font='11px monospace'; ctx.textAlign='right';
+  const visible = messages.slice(-6);
+  let y = cv.height - 90;  // sit above the hotbar
+  for(let i=visible.length-1; i>=0; i--){
+    const m = visible[i];
+    const w = ctx.measureText(m.text).width + 16;
+    // Fade out as timer approaches zero
+    const a = Math.min(1, m.t/40);
+    ctx.fillStyle = 'rgba(0,0,0,'+(0.55*a)+')';
+    ctx.fillRect(cv.width - 8 - w, y - 11, w, 16);
+    ctx.fillStyle = 'rgba(255,225,74,'+a+')';
+    ctx.fillText(m.text, cv.width - 16, y);
+    y -= 18;
+  }
+  for(const m of messages) m.t--;
   messages = messages.filter(m=>m.t>0);
 
   // HUD
@@ -1741,7 +4027,7 @@ function draw(){
       'Your divisions: <b>'+myDivs+'</b><br>'+
       'Enemy divisions: <b>'+enemyDivs+'</b><br>'+
       'Conquered: <b>'+conquered+' / '+totalEnemies+'</b><br>'+
-      '<small style="color:#9bd">Click map to move · pick a hotbar item to build</small>';
+      '<small style="color:#9bd">Click to move · hover + L liberate · T treaty</small>';
   }
 }
 
